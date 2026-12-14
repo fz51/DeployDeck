@@ -65,7 +65,7 @@ const NAV_ITEMS: Array<{ key: NavKey; label: string; icon: React.ComponentType<a
 export default function App() {
   const [ready, setReady] = useState(false);
   const [initError, setInitError] = useState<string | null>(null);
-  const [appVersion, setAppVersion] = useState("0.1.1");
+  const [appVersion, setAppVersion] = useState("0.1.2");
 
   const [activeTab, setActiveTab] = useState<NavKey>("dashboard");
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
