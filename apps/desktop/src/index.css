@@ -1,0 +1,68 @@
+@import "tailwindcss";
+@import "@xterm/xterm/css/xterm.css";
+
+:root {
+  color-scheme: dark;
+}
+
+html.light {
+  color-scheme: light;
+}
+
+/* 自定义暗色/亮色平滑表面变量 */
+:root {
+  --bg-app: #090d16;
+  --bg-panel: #101726;
+  --bg-card: #141d2f;
+  --bg-hover: #1b263d;
+  --border-subtle: rgba(148, 163, 184, 0.14);
+  --text-main: #f1f5f9;
+  --text-muted: #94a3b8;
+}
+
+html.light {
+  --bg-app: #f4f6fa;
+  --bg-panel: #ffffff;
+  --bg-card: #ffffff;
+  --bg-hover: #f1f5f9;
+  --border-subtle: rgba(15, 23, 42, 0.1);
+  --text-main: #0f172a;
+  --text-muted: #475569;
+}
+
+body {
+  background-color: var(--bg-app);
+  color: var(--text-main);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  overflow: hidden;
+}
+
+.surface-panel {
+  background-color: var(--bg-panel);
+  border-color: var(--border-subtle);
+}
+
+.surface-card {
+  background-color: var(--bg-card);
+  border-color: var(--border-subtle);
+}
+
+.text-muted {
+  color: var(--text-muted);
+}
+
+/* 精致细滚动条 */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.45);
+}

@@ -1,0 +1,1674 @@
+#!/usr/bin/env bash
+# ProKeeper 宿主机原生部署与运维统一入口脚本（目标服务器本地使用 + 远程编排代理）
+# 零第三方依赖，仅依赖 bash / coreutils / tar / gzip / systemd / nginx。
+
+set -Eeuo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PK_ROOT="${PK_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
+PK_TEST_MODE="${PK_TEST_MODE:-0}"
+PK_KEEP_RELEASES="${PK_KEEP_RELEASES:-}"
+
+ENV_DIR="${PK_ROOT}/env"
+GLOBAL_ENV_FILE="${ENV_DIR}/global.env"
+SHARED_DIR="${PK_ROOT}/shared"
+CONFIG_ROOT="${SHARED_DIR}/config"
+DATA_ROOT="${SHARED_DIR}/data"
+NGINX_ROOT="${SHARED_DIR}/nginx"
+NGINX_API_DIR="${NGINX_ROOT}/api.d"
+NGINX_APPS_DIR="${NGINX_ROOT}/apps.d"
+NGINX_SNIPPETS_DIR="${NGINX_ROOT}/snippets"
+NGINX_WEBROOT_DIR="${NGINX_ROOT}/webroot"
+APPS_BACKEND_DIR="${PK_ROOT}/apps/backend"
+APPS_FRONTEND_DIR="${PK_ROOT}/apps/frontend"
+LOGS_DIR="${PK_ROOT}/logs"
+DEPLOY_LOG_FILE="${LOGS_DIR}/deploy/deploy-history.log"
+PACKAGES_DIR="${PK_ROOT}/packages"
+BACKUPS_DIR="${PK_ROOT}/backups"
+
+if [[ "${PK_TEST_MODE}" == "1" ]]; then
+  SYSTEMD_DIR="${PK_ROOT}/.test-state/systemd"
+  NGINX_CONF_D="${PK_ROOT}/.test-state/nginx/conf.d"
+  TEST_RUNNING_DIR="${PK_ROOT}/.test-state/running"
+else
+  SYSTEMD_DIR="/etc/systemd/system"
+  NGINX_CONF_D="/etc/nginx/conf.d"
+  TEST_RUNNING_DIR=""
+fi
+
+log() { printf '[pkctl] %s\n' "$*"; }
+warn() { printf '[pkctl] 警告: %s\n' "$*" >&2; }
+fail() { printf '[pkctl] 错误: %s\n' "$*" >&2; exit 1; }
+
+audit_log() {
+  mkdir -p "$(dirname "${DEPLOY_LOG_FILE}")"
+  printf '%s | %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "${DEPLOY_LOG_FILE}"
+}
+
+validate_id() {
+  local val="$1"
+  [[ "${val}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || fail "非法标识: ${val}"
+}
+
+json_escape() {
+  local s="${1:-}"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"
+  s="${s//$'\r'/}"
+  s="${s//$'\t'/\\t}"
+  printf '%s' "${s}"
+}
+
+verify_sha256() {
+  local tarball="$1"
+  local sha_file="${tarball}.sha256"
+  if [[ ! -f "${sha_file}" ]]; then
+    return 0
+  fi
+  local dir base
+  dir="$(cd "$(dirname "${tarball}")" && pwd)"
+  base="$(basename "${tarball}")"
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd "${dir}" && sha256sum -c "$(basename "${sha_file}")" >/dev/null) || fail "SHA-256 校验失败: ${base}"
+  elif command -v shasum >/dev/null 2>&1; then
+    (cd "${dir}" && shasum -a 256 -c "$(basename "${sha_file}")" >/dev/null) || fail "SHA-256 校验失败: ${base}"
+  else
+    warn "系统缺少 sha256sum/shasum，跳过校验: ${base}"
+  fi
+}
+
+load_global_env() {
+  local caller_keep="${PK_KEEP_RELEASES:-}"
+  if [[ -f "${GLOBAL_ENV_FILE}" ]]; then
+    set -a
+    # shellcheck disable=SC1090
+    source "${GLOBAL_ENV_FILE}"
+    set +a
+  fi
+  PK_KEEP_RELEASES="${caller_keep:-${KEEP_RELEASES:-5}}"
+}
+
+read_meta_var() {
+  local meta_file="$1"
+  local key="$2"
+  [[ -f "${meta_file}" ]] || return 0
+  awk -F= -v k="${key}" '
+    $0 !~ /^[[:space:]]*(#|$)/ && $1 == k {
+      sub(/^[^=]*=/, "")
+      gsub(/^["'\'']|["'\'']$/, "")
+      print
+      exit
+    }
+  ' "${meta_file}"
+}
+
+read_env_file_var() {
+  local file="$1"
+  local key="$2"
+  [[ -f "${file}" ]] || return 0
+  awk -v k="${key}" '
+    /^[[:space:]]*(#|$)/ { next }
+    {
+      line = $0
+      sub(/^[[:space:]]*export[[:space:]]+/, "", line)
+      idx = index(line, "=")
+      if (idx <= 0) next
+      lhs = substr(line, 1, idx - 1)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", lhs)
+      if (lhs != k) next
+      rhs = substr(line, idx + 1)
+      sub(/[[:space:]]+#.*$/, "", rhs)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", rhs)
+      gsub(/^["'\'']|["'\'']$/, "", rhs)
+      val = rhs
+    }
+    END { if (val != "") print val }
+  ' "${file}"
+}
+
+read_prop_file_value() {
+  local file="$1"
+  local key="$2"
+  [[ -f "${file}" ]] || return 0
+  awk -v k="${key}" '
+    /^[[:space:]]*(#|$)/ { next }
+    {
+      line = $0
+      idx = index(line, "=")
+      if (idx <= 0) next
+      lhs = substr(line, 1, idx - 1)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", lhs)
+      if (lhs != k) next
+      rhs = substr(line, idx + 1)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", rhs)
+      if (rhs ~ /^\$\{[^}:]+:[^}]*\}$/) {
+        sub(/^\$\{[^}:]+:/, "", rhs)
+        sub(/\}$/, "", rhs)
+      } else if (rhs ~ /^\$\{[^}]+\}$/) {
+        next
+      }
+      val = rhs
+    }
+    END { if (val != "") print val }
+  ' "${file}"
+}
+
+resolve_backend_port() {
+  local app_id="$1"
+  local svc_env="${CONFIG_ROOT}/${app_id}/service.env"
+  local app_props="${CONFIG_ROOT}/${app_id}/application.properties"
+  local meta_file="${APPS_BACKEND_DIR}/${app_id}/meta.env"
+  local val=""
+  val="$(read_env_file_var "${svc_env}" "QUARKUS_HTTP_PORT")"
+  [[ -n "${val}" ]] || val="$(read_env_file_var "${svc_env}" "SERVER_PORT")"
+  [[ -n "${val}" ]] || val="$(read_prop_file_value "${app_props}" "quarkus.http.port")"
+  [[ -n "${val}" ]] || val="$(read_prop_file_value "${app_props}" "server.port")"
+  [[ -n "${val}" ]] || val="$(read_meta_var "${meta_file}" "APP_PORT")"
+  printf '%s\n' "${val}"
+}
+
+resolve_backend_dubbo_port() {
+  local app_id="$1"
+  local svc_env="${CONFIG_ROOT}/${app_id}/service.env"
+  local app_props="${CONFIG_ROOT}/${app_id}/application.properties"
+  local meta_file="${APPS_BACKEND_DIR}/${app_id}/meta.env"
+  local val=""
+  val="$(read_env_file_var "${svc_env}" "QIQB_DUBBO_PROTOCOL_PORT")"
+  [[ -n "${val}" ]] || val="$(read_env_file_var "${svc_env}" "DUBBO_PORT")"
+  [[ -n "${val}" ]] || val="$(read_prop_file_value "${app_props}" "qiqb.dubbo.protocol-port")"
+  [[ -n "${val}" ]] || val="$(read_meta_var "${meta_file}" "DUBBO_PORT")"
+  printf '%s\n' "${val}"
+}
+
+resolve_backend_socketio_port() {
+  local app_id="$1"
+  local svc_env="${CONFIG_ROOT}/${app_id}/service.env"
+  local app_props="${CONFIG_ROOT}/${app_id}/application.properties"
+  local meta_file="${APPS_BACKEND_DIR}/${app_id}/meta.env"
+  local val=""
+  val="$(read_env_file_var "${svc_env}" "QIQB_PLATFORM_SOCKETIO_PORT")"
+  [[ -n "${val}" ]] || val="$(read_env_file_var "${svc_env}" "SOCKETIO_PORT")"
+  [[ -n "${val}" ]] || val="$(read_prop_file_value "${app_props}" "qiqb.platform.socketio.port")"
+  [[ -n "${val}" ]] || val="$(read_meta_var "${meta_file}" "SOCKETIO_PORT")"
+  printf '%s\n' "${val}"
+}
+
+reconcile_backend_nginx_ports() {
+  local app_id="$1"
+  local conf_file="${NGINX_API_DIR}/${app_id}.conf"
+  [[ -f "${conf_file}" ]] || return 0
+
+  local eff_port eff_socketio
+  eff_port="$(resolve_backend_port "${app_id}")"
+  eff_socketio="$(resolve_backend_socketio_port "${app_id}")"
+  [[ -n "${eff_port}" || -n "${eff_socketio}" ]] || return 0
+
+  local tmp_file
+  tmp_file="$(mktemp)"
+  awk -v eff_port="${eff_port}" -v eff_socketio="${eff_socketio}" '
+    BEGIN { in_socketio = 0 }
+    /^[[:space:]]*location[[:space:]].*\/socket\.io\// { in_socketio = 1 }
+    /^#[[:space:]]*上游端口：/ && eff_port != "" {
+      print "# 上游端口：" eff_port
+      next
+    }
+    /proxy_pass[[:space:]]+http:\/\/127\.0\.0\.1:[0-9]+;/ {
+      if (in_socketio == 1 && eff_socketio != "") {
+        sub(/http:\/\/127\.0\.0\.1:[0-9]+;/, "http://127.0.0.1:" eff_socketio ";")
+      } else if (in_socketio == 0 && eff_port != "") {
+        sub(/http:\/\/127\.0\.0\.1:[0-9]+;/, "http://127.0.0.1:" eff_port ";")
+      }
+    }
+    {
+      print
+      if (in_socketio == 1 && /^[[:space:]]*\}[[:space:]]*$/) {
+        in_socketio = 0
+      }
+    }
+  ' "${conf_file}" > "${tmp_file}"
+
+  if ! cmp -s "${conf_file}" "${tmp_file}"; then
+    mv -f "${tmp_file}" "${conf_file}"
+    chmod 0644 "${conf_file}"
+    log "修正 Nginx 上游端口: ${app_id} -> HTTP ${eff_port:-N/A}${eff_socketio:+ / IO ${eff_socketio}}"
+    if [[ "${PK_TEST_MODE}" == "1" ]] || command -v nginx >/dev/null 2>&1; then
+      reload_nginx
+    fi
+  else
+    rm -f "${tmp_file}"
+  fi
+}
+
+check_backend_nginx_port() {
+  local app_id="$1"
+  local eff_port="${2:-}"
+  local eff_socketio="${3:-}"
+  local conf_file="${NGINX_API_DIR}/${app_id}.conf"
+  [[ -f "${conf_file}" ]] || return 0
+
+  awk -v eff_port="${eff_port}" -v eff_socketio="${eff_socketio}" '
+    BEGIN { in_socketio = 0 }
+    /^[[:space:]]*location[[:space:]].*\/socket\.io\// { in_socketio = 1 }
+    /proxy_pass[[:space:]]+http:\/\/127\.0\.0\.1:[0-9]+;/ {
+      if (match($0, /http:\/\/127\.0\.0\.1:[0-9]+;/)) {
+        seg = substr($0, RSTART, RLENGTH)
+        sub(/^http:\/\/127\.0\.0\.1:/, "", seg)
+        sub(/;$/, "", seg)
+        if (in_socketio == 1 && eff_socketio != "" && seg != eff_socketio) {
+          printf "socketio:%s!=%s\n", seg, eff_socketio
+          exit 1
+        }
+        if (in_socketio == 0 && eff_port != "" && seg != eff_port) {
+          printf "http:%s!=%s\n", seg, eff_port
+          exit 1
+        }
+      }
+    }
+    {
+      if (in_socketio == 1 && /^[[:space:]]*\}[[:space:]]*$/) {
+        in_socketio = 0
+      }
+    }
+  ' "${conf_file}"
+}
+
+ensure_dirs() {
+  mkdir -p \
+    "${PK_ROOT}/bin" \
+    "${ENV_DIR}" \
+    "${CONFIG_ROOT}" \
+    "${DATA_ROOT}" \
+    "${NGINX_API_DIR}" \
+    "${NGINX_APPS_DIR}" \
+    "${NGINX_SNIPPETS_DIR}" \
+    "${NGINX_WEBROOT_DIR}" \
+    "${APPS_BACKEND_DIR}" \
+    "${APPS_FRONTEND_DIR}" \
+    "${LOGS_DIR}/nginx" \
+    "${LOGS_DIR}/deploy" \
+    "${PACKAGES_DIR}" \
+    "${BACKUPS_DIR}/db" \
+    "${BACKUPS_DIR}/config"
+  if [[ "${PK_TEST_MODE}" == "1" ]]; then
+    mkdir -p "${SYSTEMD_DIR}" "${NGINX_CONF_D}" "${TEST_RUNNING_DIR}"
+  fi
+}
+
+render_default_nginx_files() {
+  local gateway_port="${1:-80}"
+  if [[ ! -f "${NGINX_SNIPPETS_DIR}/proxy-common.conf" ]]; then
+    cat > "${NGINX_SNIPPETS_DIR}/proxy-common.conf" <<'EOF'
+proxy_http_version 1.1;
+proxy_set_header Host $http_host;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_set_header Upgrade $http_upgrade;
+proxy_set_header Connection $pk_connection_upgrade;
+proxy_connect_timeout 10s;
+proxy_read_timeout 300s;
+proxy_send_timeout 300s;
+EOF
+  fi
+
+  if [[ ! -f "${NGINX_ROOT}/prokeeper-gateway.conf" ]]; then
+    cat > "${NGINX_ROOT}/prokeeper-gateway.conf" <<EOF
+map \$http_upgrade \$pk_connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen ${gateway_port};
+    listen [::]:${gateway_port};
+    server_name _;
+
+    root ${APPS_FRONTEND_DIR}/prokeeper-platform-ui/current;
+    index index.html;
+    charset utf-8;
+    client_max_body_size 100m;
+
+    access_log ${LOGS_DIR}/nginx/access.log;
+    error_log  ${LOGS_DIR}/nginx/error.log warn;
+
+    location = /health {
+        access_log off;
+        default_type text/plain;
+        return 200 'ok\n';
+    }
+
+    include ${NGINX_API_DIR}/*.conf;
+    include ${NGINX_APPS_DIR}/*.conf;
+
+    location ~* \.(?:js|css|png|jpg|jpeg|gif|svg|ico|woff2?|glb|gltf|bin)$ {
+        try_files \$uri =404;
+        expires 7d;
+        add_header Cache-Control "public, immutable";
+    }
+
+    location / {
+        try_files \$uri \$uri/ /index.html;
+        add_header Cache-Control "no-cache";
+    }
+}
+EOF
+  fi
+}
+
+cmd_init() {
+  local gateway_port="80"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --gateway-port) gateway_port="${2:-80}"; shift 2 ;;
+      --run-user) shift 2 ;;
+      *) fail "未知参数: $1" ;;
+    esac
+  done
+
+  ensure_dirs
+  if [[ ! -f "${GLOBAL_ENV_FILE}" ]]; then
+    cat > "${GLOBAL_ENV_FILE}" <<'EOF'
+TZ=Asia/Shanghai
+# JAVA_HOME=/usr/lib/jvm/java-21-openjdk
+DUBBO_IGNORED_INTERFACES=utun.*,tun.*,tap.*,docker.*,br-.*,veth.*,bridge.*,awdl.*,llw.*,anpi.*,vmnet.*,vboxnet.*
+# DUBBO_IP_TO_REGISTRY=
+KEEP_RELEASES=5
+DEFAULT_JVM_OPTS="-Xms512m -Xmx1024m"
+EOF
+    log "已生成全局环境变量模板: ${GLOBAL_ENV_FILE}"
+  fi
+
+  render_default_nginx_files "${gateway_port}"
+
+  if [[ -d "${NGINX_CONF_D}" ]]; then
+    ln -sfn "${NGINX_ROOT}/prokeeper-gateway.conf" "${NGINX_CONF_D}/prokeeper.conf"
+    log "已关联 Nginx 网关配置: ${NGINX_CONF_D}/prokeeper.conf -> ${NGINX_ROOT}/prokeeper-gateway.conf"
+  else
+    warn "未检测到 ${NGINX_CONF_D}，请手动将 ${NGINX_ROOT}/prokeeper-gateway.conf 引入 Nginx 配置。"
+  fi
+
+  audit_log "INIT root=${PK_ROOT} gateway_port=${gateway_port}"
+  log "宿主机目录初始化完成: ${PK_ROOT}"
+}
+
+detect_java_bin() {
+  if [[ -n "${JAVA_HOME:-}" && -x "${JAVA_HOME}/bin/java" ]]; then
+    printf '%s\n' "${JAVA_HOME}/bin/java"
+    return
+  fi
+  if command -v java >/dev/null 2>&1; then
+    command -v java
+    return
+  fi
+  printf '%s\n' "java"
+}
+
+is_port_listening() {
+  local port="$1"
+  [[ -n "${port}" ]] || return 1
+  if [[ "${PK_TEST_MODE}" == "1" ]]; then
+    return 0
+  fi
+  if command -v ss >/dev/null 2>&1; then
+    ss -ltn 2>/dev/null | grep -qE ":${port}[[:space:]]" && return 0
+  elif command -v lsof >/dev/null 2>&1; then
+    lsof -nP -iTCP:"${port}" -sTCP:LISTEN >/dev/null 2>&1 && return 0
+  elif command -v netstat >/dev/null 2>&1; then
+    netstat -ltn 2>/dev/null | grep -qE ":${port}[[:space:]]" && return 0
+  fi
+  return 1
+}
+
+get_service_state() {
+  local service_name="$1"
+  if [[ "${PK_TEST_MODE}" == "1" ]]; then
+    if [[ -f "${TEST_RUNNING_DIR}/${service_name}.pid" ]]; then
+      printf 'active\n'
+    elif [[ -f "${SYSTEMD_DIR}/${service_name}.service" ]]; then
+      printf 'inactive\n'
+    else
+      printf 'not-installed\n'
+    fi
+    return
+  fi
+  if [[ ! -f "${SYSTEMD_DIR}/${service_name}.service" ]]; then
+    printf 'not-installed\n'
+    return
+  fi
+  if systemctl is-active --quiet "${service_name}" 2>/dev/null; then
+    printf 'active\n'
+  else
+    systemctl show -p ActiveState --value "${service_name}" 2>/dev/null || printf 'inactive\n'
+  fi
+}
+
+get_service_pid() {
+  local service_name="$1"
+  if [[ "${PK_TEST_MODE}" == "1" ]]; then
+    if [[ -f "${TEST_RUNNING_DIR}/${service_name}.pid" ]]; then
+      cat "${TEST_RUNNING_DIR}/${service_name}.pid"
+    else
+      printf '0\n'
+    fi
+    return
+  fi
+  systemctl show -p MainPID --value "${service_name}" 2>/dev/null || printf '0\n'
+}
+
+systemd_ctl() {
+  local action="$1"
+  local service_name="$2"
+  if [[ "${PK_TEST_MODE}" == "1" ]]; then
+    case "${action}" in
+      daemon-reload|enable) return 0 ;;
+      start|restart)
+        printf '99999\n' > "${TEST_RUNNING_DIR}/${service_name}.pid"
+        return 0
+        ;;
+      stop)
+        rm -f "${TEST_RUNNING_DIR}/${service_name}.pid"
+        return 0
+        ;;
+    esac
+    return 0
+  fi
+  if [[ "${action}" == "daemon-reload" ]]; then
+    systemctl daemon-reload
+  else
+    systemctl "${action}" "${service_name}"
+  fi
+}
+
+check_conflicts_before_start() {
+  local app_id="$1"
+  local meta_file="${APPS_BACKEND_DIR}/${app_id}/meta.env"
+  local conflicts
+  conflicts="$(read_meta_var "${meta_file}" "CONFLICTS_WITH")"
+  [[ -n "${conflicts}" ]] || return 0
+
+  local c c_meta c_service c_state
+  IFS=',' read -ra conflict_arr <<< "${conflicts}"
+  for c in "${conflict_arr[@]}"; do
+    c="${c// /}"
+    [[ -n "${c}" ]] || continue
+    c_meta="${APPS_BACKEND_DIR}/${c}/meta.env"
+    [[ -f "${c_meta}" ]] || continue
+    c_service="$(read_meta_var "${c_meta}" "SERVICE_NAME")"
+    c_service="${c_service:-${c}}"
+    c_state="$(get_service_state "${c_service}")"
+    if [[ "${c_state}" == "active" ]]; then
+      fail "启动冲突：${app_id} 与正在运行的 ${c} 共用端口（如 Socket.IO 9093），请先执行 pkctl stop ${c}"
+    fi
+  done
+}
+
+dir_size_bytes() {
+  local target="${1:-}"
+  if [[ ! -d "${target}" ]]; then
+    printf '0\n'
+    return
+  fi
+  local bytes=""
+  bytes="$(du -sk "${target}" 2>/dev/null | awk 'NR==1 {print $1 * 1024}')"
+  printf '%s\n' "${bytes:-0}"
+}
+
+file_size_bytes() {
+  local target="${1:-}"
+  if [[ ! -f "${target}" ]]; then
+    printf '0\n'
+    return
+  fi
+  local bytes=""
+  bytes="$(wc -c < "${target}" 2>/dev/null | tr -d '[:space:]')"
+  printf '%s\n' "${bytes:-0}"
+}
+
+path_mtime_str() {
+  local target="${1:-}"
+  [[ -e "${target}" ]] || return 0
+  date -r "${target}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || true
+}
+
+list_known_app_ids() {
+  local d
+  shopt -s nullglob
+  for d in "${APPS_BACKEND_DIR}"/*/ "${APPS_FRONTEND_DIR}"/*/; do
+    [[ -d "${d}" ]] || continue
+    basename "${d}"
+  done
+  shopt -u nullglob
+}
+
+package_belongs_to_app() {
+  local filename="$1"
+  local app_id="$2"
+  local stem=""
+  case "${filename}" in
+    *.tar.gz) stem="${filename%.tar.gz}" ;;
+    *.tar.gz.sha256) stem="${filename%.tar.gz.sha256}" ;;
+    *) return 1 ;;
+  esac
+  case "${stem}" in
+    "${app_id}"-*) ;;
+    *) return 1 ;;
+  esac
+  local other_id
+  while IFS= read -r other_id; do
+    [[ -n "${other_id}" && "${other_id}" != "${app_id}" ]] || continue
+    if (( ${#other_id} > ${#app_id} )); then
+      case "${stem}" in
+        "${other_id}"-*) return 1 ;;
+      esac
+    fi
+  done < <(list_known_app_ids)
+  return 0
+}
+
+resolve_app_base_dir() {
+  local category="${1:-}"
+  local app_id="${2:-}"
+  validate_id "${app_id}"
+  case "${category}" in
+    backend) printf '%s\n' "${APPS_BACKEND_DIR}/${app_id}" ;;
+    frontend) printf '%s\n' "${APPS_FRONTEND_DIR}/${app_id}" ;;
+    *) fail "category 仅支持 backend 或 frontend" ;;
+  esac
+}
+
+value_in_args() {
+  local needle="$1"
+  shift
+  local item
+  for item in "$@"; do
+    if [[ -n "${item}" && "${item}" == "${needle}" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+cleanup_old_releases() {
+  local releases_dir="$1"
+  local current_link="$2"
+  local app_id="${3:-}"
+  local keep="${PK_KEEP_RELEASES:-5}"
+  [[ -d "${releases_dir}" ]] || return 0
+  [[ "${keep}" =~ ^[0-9]+$ ]] || keep=5
+  (( keep >= 1 )) || keep=1
+
+  local current_name=""
+  if [[ -L "${current_link}" ]]; then
+    current_name="$(basename "$(readlink "${current_link}")")"
+  fi
+
+  local dirs=()
+  local d
+  while IFS= read -r d; do
+    [[ -n "${d}" ]] && dirs+=("${d}")
+  done < <(cd "${releases_dir}" && ls -1dt */ 2>/dev/null | sed 's:/$::')
+
+  local idx=0 pkg_file sha_file
+  for d in "${dirs[@]:-}"; do
+    [[ -n "${d}" ]] || continue
+    idx=$((idx + 1))
+    if (( idx <= keep )); then
+      continue
+    fi
+    if [[ -n "${current_name}" && "${d}" == "${current_name}" ]]; then
+      continue
+    fi
+    log "清理过期历史版本: ${releases_dir}/${d}"
+    rm -rf "${releases_dir:?}/${d:?}"
+    if [[ -n "${app_id}" ]]; then
+      pkg_file="${PACKAGES_DIR}/${app_id}-${d}.tar.gz"
+      sha_file="${pkg_file}.sha256"
+      if [[ -f "${pkg_file}" ]] && package_belongs_to_app "$(basename "${pkg_file}")" "${app_id}"; then
+        log "同步清理过期离线安装包: ${pkg_file}"
+        rm -f "${pkg_file}" "${sha_file}"
+      fi
+    fi
+  done
+}
+
+unpack_tarball_to_release() {
+  local tarball="$1"
+  local release_dir="$2"
+  [[ -f "${tarball}" ]] || fail "发布包不存在: ${tarball}"
+  verify_sha256 "${tarball}"
+
+  local tmp_dir
+  tmp_dir="$(mktemp -d)"
+  tar -xzf "${tarball}" -C "${tmp_dir}"
+
+  rm -rf "${release_dir}"
+  mkdir -p "${release_dir}"
+  if [[ -d "${tmp_dir}/payload" ]]; then
+    cp -a "${tmp_dir}/payload/." "${release_dir}/"
+    if [[ -f "${tmp_dir}/release.meta" ]]; then
+      cp -f "${tmp_dir}/release.meta" "${release_dir}/.release_meta"
+    fi
+  else
+    cp -a "${tmp_dir}/." "${release_dir}/"
+  fi
+  rm -rf "${tmp_dir}"
+}
+
+write_backend_run_sh() {
+  local app_id="$1"
+  local app_dir="${APPS_BACKEND_DIR}/${app_id}"
+  local run_sh="${app_dir}/run.sh"
+
+  cat > "${run_sh}" <<EOF
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+PK_ROOT="\${PK_ROOT:-${PK_ROOT}}"
+APP_ID="${app_id}"
+APP_DIR="\${PK_ROOT}/apps/backend/\${APP_ID}"
+META_FILE="\${APP_DIR}/meta.env"
+CONFIG_DIR="\${PK_ROOT}/shared/config/\${APP_ID}"
+
+if [[ -f "\${PK_ROOT}/env/global.env" ]]; then
+  set -a
+  source "\${PK_ROOT}/env/global.env"
+  set +a
+fi
+
+if [[ -f "\${META_FILE}" ]]; then
+  set -a
+  source "\${META_FILE}"
+  set +a
+fi
+
+if [[ -f "\${CONFIG_DIR}/service.env" ]]; then
+  set -a
+  source "\${CONFIG_DIR}/service.env"
+  set +a
+fi
+
+JAVA_BIN="java"
+if [[ -n "\${JAVA_HOME:-}" && -x "\${JAVA_HOME}/bin/java" ]]; then
+  JAVA_BIN="\${JAVA_HOME}/bin/java"
+  export PATH="\${JAVA_HOME}/bin:\${PATH}"
+fi
+
+export TZ="\${TZ:-Asia/Shanghai}"
+export PROKEEPER_LOG_FILE_PATH="\${PROKEEPER_LOG_FILE_PATH:-\${PK_ROOT}/logs/\${APP_ID}/info.log}"
+export PROKEEPER_UPLOAD_ROOT="\${PROKEEPER_UPLOAD_ROOT:-\${PK_ROOT}/shared/data/\${APP_ID}/upload}"
+mkdir -p "\$(dirname "\${PROKEEPER_LOG_FILE_PATH}")" "\${PROKEEPER_UPLOAD_ROOT}"
+
+if [[ -f "\${CONFIG_DIR}/application.properties" ]]; then
+  export QUARKUS_CONFIG_LOCATIONS="\${QUARKUS_CONFIG_LOCATIONS:-file:\${CONFIG_DIR}/application.properties}"
+  export SPRING_CONFIG_ADDITIONAL_LOCATION="\${SPRING_CONFIG_ADDITIONAL_LOCATION:-file:\${CONFIG_DIR}/application.properties}"
+fi
+
+HAS_APP_PROPS_HTTP_PORT=0
+if [[ -f "\${CONFIG_DIR}/application.properties" ]] && grep -qE '^[[:space:]]*(quarkus\.http\.port|server\.port)[[:space:]]*=' "\${CONFIG_DIR}/application.properties"; then
+  HAS_APP_PROPS_HTTP_PORT=1
+fi
+
+if [[ -n "\${APP_PORT:-}" && "\${HAS_APP_PROPS_HTTP_PORT}" == "0" ]]; then
+  export QUARKUS_HTTP_PORT="\${QUARKUS_HTTP_PORT:-\${APP_PORT}}"
+  export SERVER_PORT="\${SERVER_PORT:-\${APP_PORT}}"
+fi
+
+if [[ -n "\${DUBBO_IP_TO_REGISTRY:-}" ]]; then
+  export DUBBO_IP_TO_REGISTRY
+fi
+
+JVM_STRING="\${JVM_OPTS:-\${DEFAULT_JVM_OPTS:--Xms512m -Xmx1024m}}"
+read -ra JAVA_ARGS <<< "\${JVM_STRING}"
+JAVA_ARGS+=("-Dfile.encoding=UTF-8" "-Duser.timezone=\${TZ}")
+
+if [[ -n "\${DUBBO_IGNORED_INTERFACES:-}" ]]; then
+  JAVA_ARGS+=("-Ddubbo.network.interface.ignored=\${DUBBO_IGNORED_INTERFACES}")
+fi
+
+cd "\${APP_DIR}/current"
+
+case "\${APP_TYPE:-quarkus-fastjar}" in
+  quarkus-fastjar)
+    JAVA_ARGS+=("-Djava.util.logging.manager=org.jboss.logmanager.LogManager")
+    exec "\${JAVA_BIN}" "\${JAVA_ARGS[@]}" -jar "\${APP_DIR}/current/quarkus-run.jar"
+    ;;
+  java-jar)
+    JAR_PATH=""
+    if [[ -n "\${JAR_NAME:-}" && -f "\${APP_DIR}/current/\${JAR_NAME}" ]]; then
+      JAR_PATH="\${APP_DIR}/current/\${JAR_NAME}"
+    else
+      JAR_PATH="\$(find "\${APP_DIR}/current" -maxdepth 1 -type f -name '*.jar' | head -n 1 || true)"
+    fi
+    [[ -n "\${JAR_PATH}" && -f "\${JAR_PATH}" ]] || { echo "未找到可执行 JAR 文件" >&2; exit 1; }
+    exec "\${JAVA_BIN}" "\${JAVA_ARGS[@]}" -jar "\${JAR_PATH}"
+    ;;
+  custom-service)
+    [[ -n "\${START_CMD:-}" ]] || { echo "custom-service 缺少 START_CMD 配置" >&2; exit 1; }
+    exec bash -lc "\${START_CMD}"
+    ;;
+  *)
+    echo "不支持的后端类型: \${APP_TYPE:-unknown}" >&2
+    exit 1
+    ;;
+esac
+EOF
+  chmod +x "${run_sh}"
+}
+
+write_systemd_unit() {
+  local app_id="$1"
+  local service_name="$2"
+  local run_user="$3"
+  local app_dir="${APPS_BACKEND_DIR}/${app_id}"
+  local unit_file="${SYSTEMD_DIR}/${service_name}.service"
+
+  cat > "${unit_file}" <<EOF
+[Unit]
+Description=ProKeeper Native Service (${app_id})
+After=network-online.target mariadb.service mysql.service consul.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${run_user}
+WorkingDirectory=${app_dir}/current
+Environment=PK_ROOT=${PK_ROOT}
+ExecStart=${app_dir}/run.sh
+SuccessExitStatus=143
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=10
+LimitNOFILE=65536
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+wait_backend_health() {
+  local app_id="$1"
+  local service_name="$2"
+  local port="$3"
+  local timeout_sec="${4:-45}"
+
+  if [[ "${PK_TEST_MODE}" == "1" ]]; then
+    return 0
+  fi
+
+  local i state
+  for ((i = 1; i <= timeout_sec; i++)); do
+    state="$(get_service_state "${service_name}")"
+    if [[ "${state}" != "active" ]]; then
+      sleep 1
+      state="$(get_service_state "${service_name}")"
+      if [[ "${state}" == "failed" || "${state}" == "inactive" ]]; then
+        warn "服务 ${service_name} 启动异常 (state=${state})"
+        journalctl -u "${service_name}" -n 60 --no-pager >&2 || true
+        [[ -f "${LOGS_DIR}/${app_id}/info.log" ]] && tail -n 60 "${LOGS_DIR}/${app_id}/info.log" >&2 || true
+        return 1
+      fi
+    fi
+    if [[ -z "${port}" ]] || is_port_listening "${port}"; then
+      log "服务 ${service_name} 就绪（端口 ${port:-N/A} 已监听）"
+      return 0
+    fi
+    sleep 1
+  done
+
+  warn "等待端口 ${port} 超时（${timeout_sec}s），服务仍在运行或初始化中，请查看 logs/${app_id}/info.log"
+  return 0
+}
+
+cmd_deploy_backend() {
+  local app_id="${1:-}" tarball="${2:-}" release_id="${3:-}"
+  [[ -n "${app_id}" && -n "${tarball}" && -n "${release_id}" ]] || fail "用法: pkctl deploy-backend <id> <tarball> <release_id> [options]"
+  shift 3
+  validate_id "${app_id}"
+  validate_id "${release_id}"
+
+  load_global_env
+  ensure_dirs
+
+  local port="" dubbo_port="" socketio_port="" service_name="${app_id}" app_type="quarkus-fastjar"
+  local jar_name="" start_cmd="" jvm_opts="-Xms512m -Xmx1024m" run_user="root"
+  local conflicts_with="" no_start="0" allow_placeholder="${ALLOW_PLACEHOLDER_CONFIG:-false}"
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --port) port="${2:-}"; shift 2 ;;
+      --dubbo-port) dubbo_port="${2:-}"; shift 2 ;;
+      --socketio-port) socketio_port="${2:-}"; shift 2 ;;
+      --service-name) service_name="${2:-${app_id}}"; shift 2 ;;
+      --type) app_type="${2:-quarkus-fastjar}"; shift 2 ;;
+      --jar-name) jar_name="${2:-}"; shift 2 ;;
+      --start-cmd) start_cmd="${2:-}"; shift 2 ;;
+      --jvm-opts) jvm_opts="${2:-}"; shift 2 ;;
+      --run-user) run_user="${2:-root}"; shift 2 ;;
+      --conflicts-with) conflicts_with="${2:-}"; shift 2 ;;
+      --no-start) no_start="1"; shift ;;
+      --allow-placeholder) allow_placeholder="true"; shift ;;
+      *) fail "未知参数: $1" ;;
+    esac
+  done
+
+  local app_dir="${APPS_BACKEND_DIR}/${app_id}"
+  local releases_dir="${app_dir}/releases"
+  local release_dir="${releases_dir}/${release_id}"
+  local current_link="${app_dir}/current"
+  local cfg_dir="${CONFIG_ROOT}/${app_id}"
+  local data_dir="${DATA_ROOT}/${app_id}"
+  local log_dir="${LOGS_DIR}/${app_id}"
+
+  mkdir -p "${releases_dir}" "${cfg_dir}" "${data_dir}/upload" "${log_dir}"
+
+  log "解压后端发布包 -> ${release_dir}"
+  unpack_tarball_to_release "${tarball}" "${release_dir}"
+
+  if [[ "${app_type}" == "quarkus-fastjar" && ! -f "${release_dir}/quarkus-run.jar" ]]; then
+    fail "发布包校验失败：未在 ${release_dir} 找到 quarkus-run.jar"
+  fi
+
+  cat > "${app_dir}/meta.env" <<EOF
+APP_ID="$(printf '%s' "${app_id}")"
+APP_CATEGORY="backend"
+APP_TYPE="$(printf '%s' "${app_type}")"
+APP_PORT="$(printf '%s' "${port}")"
+DUBBO_PORT="$(printf '%s' "${dubbo_port}")"
+SOCKETIO_PORT="$(printf '%s' "${socketio_port}")"
+SERVICE_NAME="$(printf '%s' "${service_name}")"
+JAR_NAME="$(printf '%s' "${jar_name}")"
+START_CMD=$(printf '%q' "${start_cmd}")
+DEFAULT_JVM_OPTS=$(printf '%q' "${jvm_opts}")
+RUN_USER="$(printf '%s' "${run_user}")"
+CONFLICTS_WITH="$(printf '%s' "${conflicts_with}")"
+EOF
+
+  if [[ ! -f "${cfg_dir}/service.env" ]]; then
+    cat > "${cfg_dir}/service.env" <<EOF
+# ${app_id} 单服务运行参数覆盖（升级不覆盖）
+# JVM_OPTS="${jvm_opts}"
+# QUARKUS_HTTP_PORT=${port}
+EOF
+  fi
+
+  ln -sfn "${release_dir}" "${current_link}"
+  write_backend_run_sh "${app_id}"
+  write_systemd_unit "${app_id}" "${service_name}" "${run_user}"
+  systemd_ctl daemon-reload "${service_name}"
+  systemd_ctl enable "${service_name}" >/dev/null 2>&1 || true
+
+  cleanup_old_releases "${releases_dir}" "${current_link}" "${app_id}"
+  reconcile_backend_nginx_ports "${app_id}"
+  audit_log "DEPLOY_BACKEND id=${app_id} release=${release_id} type=${app_type} port=${port}"
+
+  local app_props="${cfg_dir}/application.properties"
+  if [[ -f "${app_props}" ]] && grep -q 'CHANGE_ME_' "${app_props}" && [[ "${allow_placeholder}" != "true" ]]; then
+    warn "${app_props} 仍包含 CHANGE_ME_ 占位符，已完成代码发布但跳过自动启动；请填写配置后执行 pkctl start ${app_id}"
+    return 0
+  fi
+
+  if [[ "${no_start}" == "1" ]]; then
+    log "已完成后端部署（--no-start 跳过启动）: ${app_id} (${release_id})"
+    return 0
+  fi
+
+  check_conflicts_before_start "${app_id}"
+  local eff_port
+  eff_port="$(resolve_backend_port "${app_id}")"
+  log "重启后端服务: ${service_name}（生效端口: ${eff_port:-N/A}）"
+  systemd_ctl restart "${service_name}"
+  wait_backend_health "${app_id}" "${service_name}" "${eff_port}" 45
+}
+
+reload_nginx() {
+  if [[ "${PK_TEST_MODE}" == "1" ]]; then
+    log "[测试模式] 跳过 nginx -t 与 reload"
+    return 0
+  fi
+  nginx -t || fail "Nginx 配置校验失败，请检查 ${NGINX_ROOT}"
+  if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx 2>/dev/null; then
+    systemctl reload nginx
+  else
+    nginx -s reload || systemctl restart nginx
+  fi
+  log "Nginx 配置校验并热重载成功"
+}
+
+cmd_deploy_frontend() {
+  local app_id="${1:-}" tarball="${2:-}" release_id="${3:-}"
+  [[ -n "${app_id}" && -n "${tarball}" && -n "${release_id}" ]] || fail "用法: pkctl deploy-frontend <id> <tarball> <release_id> [options]"
+  shift 3
+  validate_id "${app_id}"
+  validate_id "${release_id}"
+
+  load_global_env
+  ensure_dirs
+
+  local mount_mode="subpath" mount_path="/${app_id}/" standalone_port=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --mount-mode) mount_mode="${2:-subpath}"; shift 2 ;;
+      --mount-path) mount_path="${2:-/${app_id}/}"; shift 2 ;;
+      --standalone-port) standalone_port="${2:-}"; shift 2 ;;
+      *) fail "未知参数: $1" ;;
+    esac
+  done
+
+  local app_dir="${APPS_FRONTEND_DIR}/${app_id}"
+  local releases_dir="${app_dir}/releases"
+  local release_dir="${releases_dir}/${release_id}"
+  local current_link="${app_dir}/current"
+
+  mkdir -p "${releases_dir}"
+  log "解压前端发布包 -> ${release_dir}"
+  unpack_tarball_to_release "${tarball}" "${release_dir}"
+
+  if [[ ! -f "${release_dir}/index.html" ]]; then
+    warn "前端目录 ${release_dir} 未发现 index.html（如为非 SPA 静态资源包可忽略）"
+  fi
+
+  cat > "${app_dir}/meta.env" <<EOF
+APP_ID="$(printf '%s' "${app_id}")"
+APP_CATEGORY="frontend"
+MOUNT_MODE="$(printf '%s' "${mount_mode}")"
+MOUNT_PATH="$(printf '%s' "${mount_path}")"
+STANDALONE_PORT="$(printf '%s' "${standalone_port}")"
+EOF
+
+  ln -sfn "${release_dir}" "${current_link}"
+
+  if [[ "${mount_mode}" == "subpath" ]]; then
+    local slug
+    slug="${mount_path#/}"
+    slug="${slug%/}"
+    if [[ -n "${slug}" && "${slug}" != *".."* ]]; then
+      mkdir -p "$(dirname "${NGINX_WEBROOT_DIR}/${slug}")"
+      ln -sfn "${current_link}" "${NGINX_WEBROOT_DIR}/${slug}"
+    fi
+  fi
+
+  cleanup_old_releases "${releases_dir}" "${current_link}" "${app_id}"
+  reload_nginx
+  audit_log "DEPLOY_FRONTEND id=${app_id} release=${release_id} mode=${mount_mode} path=${mount_path}"
+  log "前端发布完成: ${app_id} (${release_id})"
+}
+
+cmd_rollback() {
+  local category="${1:-}" app_id="${2:-}" target_release="${3:-}"
+  [[ -n "${category}" && -n "${app_id}" ]] || fail "用法: pkctl rollback <backend|frontend> <id> [target_release]"
+  validate_id "${app_id}"
+
+  local base_dir=""
+  case "${category}" in
+    backend) base_dir="${APPS_BACKEND_DIR}/${app_id}" ;;
+    frontend) base_dir="${APPS_FRONTEND_DIR}/${app_id}" ;;
+    *) fail "category 仅支持 backend 或 frontend" ;;
+  esac
+
+  local releases_dir="${base_dir}/releases"
+  local current_link="${base_dir}/current"
+  [[ -d "${releases_dir}" ]] || fail "未找到发布历史目录: ${releases_dir}"
+
+  local current_name=""
+  if [[ -L "${current_link}" ]]; then
+    current_name="$(basename "$(readlink "${current_link}")")"
+  fi
+
+  if [[ -z "${target_release}" ]]; then
+    local d
+    while IFS= read -r d; do
+      if [[ -n "${d}" && "${d}" != "${current_name}" ]]; then
+        target_release="${d}"
+        break
+      fi
+    done < <(cd "${releases_dir}" && ls -1dt */ 2>/dev/null | sed 's:/$::')
+  fi
+
+  [[ -n "${target_release}" ]] || fail "没有可回滚的历史版本（当前版本: ${current_name:-none}）"
+  validate_id "${target_release}"
+  [[ -d "${releases_dir}/${target_release}" ]] || fail "指定回滚版本不存在: ${target_release}"
+
+  ln -sfn "${releases_dir}/${target_release}" "${current_link}"
+  audit_log "ROLLBACK category=${category} id=${app_id} from=${current_name:-none} to=${target_release}"
+  log "已切换版本软链接: ${app_id} -> ${target_release}（原版本: ${current_name:-none}）"
+
+  if [[ "${category}" == "backend" ]]; then
+    local meta_file="${base_dir}/meta.env"
+    local service_name port
+    service_name="$(read_meta_var "${meta_file}" "SERVICE_NAME")"
+    service_name="${service_name:-${app_id}}"
+    port="$(resolve_backend_port "${app_id}")"
+    check_conflicts_before_start "${app_id}"
+    write_backend_run_sh "${app_id}"
+    systemd_ctl restart "${service_name}"
+    wait_backend_health "${app_id}" "${service_name}" "${port}" 45
+  else
+    reload_nginx
+  fi
+}
+
+cmd_service_op() {
+  local op="$1"
+  local target="${2:-}"
+  [[ -n "${target}" ]] || fail "用法: pkctl ${op} <id|all>"
+
+  local ids=()
+  if [[ "${target}" == "all" ]]; then
+    local d
+    shopt -s nullglob
+    for d in "${APPS_BACKEND_DIR}"/*/; do
+      ids+=("$(basename "${d}")")
+    done
+    shopt -u nullglob
+    (( ${#ids[@]} > 0 )) || { warn "当前尚未部署任何后端服务"; return 0; }
+  else
+    validate_id "${target}"
+    [[ -d "${APPS_BACKEND_DIR}/${target}" ]] || fail "后端服务未部署: ${target}"
+    ids=("${target}")
+  fi
+
+  local id meta service_name port
+  for id in "${ids[@]}"; do
+    meta="${APPS_BACKEND_DIR}/${id}/meta.env"
+    service_name="$(read_meta_var "${meta}" "SERVICE_NAME")"
+    service_name="${service_name:-${id}}"
+    port="$(resolve_backend_port "${id}")"
+
+    if [[ "${target}" == "all" && ( "${op}" == "start" || "${op}" == "restart" ) ]]; then
+      if [[ "${id}" == "prokeeper-platform-server" && -d "${APPS_BACKEND_DIR}/prokeeper-bip-server" ]]; then
+        local bip_service bip_state
+        bip_service="$(read_meta_var "${APPS_BACKEND_DIR}/prokeeper-bip-server/meta.env" "SERVICE_NAME")"
+        bip_state="$(get_service_state "${bip_service:-prokeeper-bip-server}")"
+        if [[ "${bip_state}" == "active" || "${op}" == "start" || "${op}" == "restart" ]]; then
+          warn "跳过 ${id}：prokeeper-bip-server 与 prokeeper-platform-server 共用 9093 端口，不可同启"
+          continue
+        fi
+      fi
+    fi
+
+    if [[ "${op}" == "start" || "${op}" == "restart" ]]; then
+      local app_props="${CONFIG_ROOT}/${id}/application.properties"
+      if [[ -f "${app_props}" ]] && grep -q 'CHANGE_ME_' "${app_props}" && [[ "${ALLOW_PLACEHOLDER_CONFIG:-false}" != "true" ]]; then
+        fail "${app_props} 仍包含 CHANGE_ME_ 占位符，请完成配置后再启动 ${id}"
+      fi
+      check_conflicts_before_start "${id}"
+      write_backend_run_sh "${id}"
+      reconcile_backend_nginx_ports "${id}"
+    fi
+
+    log "${op} 服务: ${service_name}"
+    systemd_ctl "${op}" "${service_name}"
+    if [[ "${op}" == "start" || "${op}" == "restart" ]]; then
+      wait_backend_health "${id}" "${service_name}" "${port}" 30
+    fi
+    local op_upper
+    op_upper="$(printf '%s' "${op}" | tr '[:lower:]' '[:upper:]')"
+    audit_log "SERVICE_${op_upper} id=${id}"
+  done
+}
+
+list_releases_array() {
+  local releases_dir="$1"
+  local arr=()
+  if [[ -d "${releases_dir}" ]]; then
+    local d
+    while IFS= read -r d; do
+      [[ -n "${d}" ]] && arr+=("${d}")
+    done < <(cd "${releases_dir}" && ls -1dt */ 2>/dev/null | sed 's:/$::')
+  fi
+  printf '%s\n' "${arr[@]:-}"
+}
+
+cmd_status() {
+  local json_mode="0"
+  [[ "${1:-}" == "--json" ]] && json_mode="1"
+
+  ensure_dirs
+  local pkg_count=0 pkg_bytes=0 f
+  if [[ -d "${PACKAGES_DIR}" ]]; then
+    shopt -s nullglob
+    for f in "${PACKAGES_DIR}"/*.tar.gz; do
+      [[ -f "${f}" ]] || continue
+      pkg_count=$((pkg_count + 1))
+      pkg_bytes=$((pkg_bytes + $(file_size_bytes "${f}") + $(file_size_bytes "${f}.sha256")))
+    done
+    shopt -u nullglob
+  fi
+
+  local first_item=1
+  if [[ "${json_mode}" == "1" ]]; then
+    printf '{"deploy_root":"%s","packages_count":%s,"packages_bytes":%s,"items":[' "$(json_escape "${PK_ROOT}")" "${pkg_count}" "${pkg_bytes}"
+  else
+    printf '%-26s %-10s %-14s %-8s %-12s %-20s %s\n' "PROJECT_ID" "CATEGORY" "STATE" "PORT" "CONFIG" "CURRENT_VERSION" "RELEASES"
+    printf '%-26s %-10s %-14s %-8s %-12s %-20s %s\n' "--------------------------" "----------" "--------------" "--------" "------------" "--------------------" "--------"
+  fi
+
+  local d id meta service_name port dubbo_port socketio_port state pid current_ver cfg_status releases_json rel_count
+  shopt -s nullglob
+  for d in "${APPS_BACKEND_DIR}"/*/; do
+    id="$(basename "${d}")"
+    meta="${d}meta.env"
+    service_name="$(read_meta_var "${meta}" "SERVICE_NAME")"
+    service_name="${service_name:-${id}}"
+    port="$(resolve_backend_port "${id}")"
+    dubbo_port="$(resolve_backend_dubbo_port "${id}")"
+    socketio_port="$(resolve_backend_socketio_port "${id}")"
+    state="$(get_service_state "${service_name}")"
+    pid="$(get_service_pid "${service_name}")"
+    if [[ -L "${d}current" ]]; then
+      current_ver="$(basename "$(readlink "${d}current")")"
+    else
+      current_ver=""
+    fi
+
+    cfg_status="ok"
+    if [[ ! -f "${CONFIG_ROOT}/${id}/application.properties" ]]; then
+      cfg_status="missing"
+    elif grep -q 'CHANGE_ME_' "${CONFIG_ROOT}/${id}/application.properties"; then
+      cfg_status="placeholder"
+    fi
+
+    local rels=()
+    local r
+    while IFS= read -r r; do
+      [[ -n "${r}" ]] && rels+=("${r}")
+    done < <(list_releases_array "${d}releases")
+    rel_count="${#rels[@]}"
+
+    if [[ "${json_mode}" == "1" ]]; then
+      releases_json="["
+      local rf=1
+      for r in "${rels[@]:-}"; do
+        [[ -n "${r}" ]] || continue
+        (( rf == 1 )) || releases_json+=","
+        rf=0
+        releases_json+="\"$(json_escape "${r}")\""
+      done
+      releases_json+="]"
+      (( first_item == 1 )) || printf ','
+      first_item=0
+      printf '{"id":"%s","category":"backend","service_name":"%s","state":"%s","pid":%s,"port":"%s","dubbo_port":"%s","socketio_port":"%s","config_status":"%s","current_version":"%s","releases":%s}' \
+        "$(json_escape "${id}")" "$(json_escape "${service_name}")" "$(json_escape "${state}")" "${pid:-0}" \
+        "$(json_escape "${port}")" "$(json_escape "${dubbo_port}")" "$(json_escape "${socketio_port}")" \
+        "$(json_escape "${cfg_status}")" "$(json_escape "${current_ver}")" "${releases_json}"
+    else
+      printf '%-26s %-10s %-14s %-8s %-12s %-20s %s\n' \
+        "${id}" "backend" "${state}" "${port:--}" "${cfg_status}" "${current_ver:--}" "${rel_count}"
+    fi
+  done
+
+  for d in "${APPS_FRONTEND_DIR}"/*/; do
+    id="$(basename "${d}")"
+    meta="${d}meta.env"
+    port="$(read_meta_var "${meta}" "MOUNT_PATH")"
+    if [[ -L "${d}current" ]]; then
+      current_ver="$(basename "$(readlink "${d}current")")"
+      state="deployed"
+    else
+      current_ver=""
+      state="not-deployed"
+    fi
+
+    local rels=()
+    local r
+    while IFS= read -r r; do
+      [[ -n "${r}" ]] && rels+=("${r}")
+    done < <(list_releases_array "${d}releases")
+    rel_count="${#rels[@]}"
+
+    if [[ "${json_mode}" == "1" ]]; then
+      releases_json="["
+      local rf=1
+      for r in "${rels[@]:-}"; do
+        [[ -n "${r}" ]] || continue
+        (( rf == 1 )) || releases_json+=","
+        rf=0
+        releases_json+="\"$(json_escape "${r}")\""
+      done
+      releases_json+="]"
+      (( first_item == 1 )) || printf ','
+      first_item=0
+      printf '{"id":"%s","category":"frontend","service_name":"%s","state":"%s","pid":0,"port":"%s","config_status":"ok","current_version":"%s","releases":%s}' \
+        "$(json_escape "${id}")" "$(json_escape "${id}")" "$(json_escape "${state}")" \
+        "$(json_escape "${port}")" "$(json_escape "${current_ver}")" "${releases_json}"
+    else
+      printf '%-26s %-10s %-14s %-8s %-12s %-20s %s\n' \
+        "${id}" "frontend" "${state}" "${port:--}" "ok" "${current_ver:--}" "${rel_count}"
+    fi
+  done
+  shopt -u nullglob
+
+  if [[ "${json_mode}" == "1" ]]; then
+    printf ']}\n'
+  fi
+}
+
+cmd_releases() {
+  local category="${1:-}" app_id="${2:-}"
+  [[ -n "${category}" && -n "${app_id}" ]] || fail "用法: pkctl releases <backend|frontend> <id> [--json]"
+  shift 2
+  local json_mode="0"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --json) json_mode="1"; shift ;;
+      *) fail "未知参数: $1" ;;
+    esac
+  done
+
+  local base_dir
+  base_dir="$(resolve_app_base_dir "${category}" "${app_id}")"
+  local current_name=""
+  [[ -L "${base_dir}/current" ]] && current_name="$(basename "$(readlink "${base_dir}/current")")"
+
+  if [[ "${json_mode}" != "1" ]]; then
+    local r
+    while IFS= read -r r; do
+      [[ -n "${r}" ]] || continue
+      if [[ "${r}" == "${current_name}" ]]; then
+        printf '* %s (current)\n' "${r}"
+      else
+        printf '  %s\n' "${r}"
+      fi
+    done < <(list_releases_array "${base_dir}/releases")
+    return 0
+  fi
+
+  local rels=()
+  local r
+  while IFS= read -r r; do
+    [[ -n "${r}" ]] && rels+=("${r}")
+  done < <(list_releases_array "${base_dir}/releases")
+
+  local total_release_bytes=0 total_package_bytes=0
+  local items_json="["
+  local first=1
+  local is_cur rel_dir rel_bytes pkg_file sha_file has_pkg pkg_bytes mtime
+  for r in "${rels[@]:-}"; do
+    [[ -n "${r}" ]] || continue
+    is_cur="false"
+    [[ -n "${current_name}" && "${r}" == "${current_name}" ]] && is_cur="true"
+    rel_dir="${base_dir}/releases/${r}"
+    rel_bytes="$(dir_size_bytes "${rel_dir}")"
+    total_release_bytes=$((total_release_bytes + rel_bytes))
+
+    pkg_file="${PACKAGES_DIR}/${app_id}-${r}.tar.gz"
+    sha_file="${pkg_file}.sha256"
+    has_pkg="false"
+    pkg_bytes=0
+    if [[ -f "${pkg_file}" ]] && package_belongs_to_app "$(basename "${pkg_file}")" "${app_id}"; then
+      has_pkg="true"
+      pkg_bytes=$(( $(file_size_bytes "${pkg_file}") + $(file_size_bytes "${sha_file}") ))
+      total_package_bytes=$((total_package_bytes + pkg_bytes))
+    fi
+    mtime="$(path_mtime_str "${rel_dir}")"
+
+    (( first == 1 )) || items_json+=","
+    first=0
+    items_json+="{\"version\":\"$(json_escape "${r}")\",\"is_current\":${is_cur},\"release_bytes\":${rel_bytes},\"package_bytes\":${pkg_bytes},\"has_package\":${has_pkg},\"mtime\":\"$(json_escape "${mtime}")\"}"
+  done
+  items_json+="]"
+
+  local orphans_json="["
+  local ofirst=1
+  if [[ -d "${PACKAGES_DIR}" ]]; then
+    local f fname ver fsize fmtime
+    while IFS= read -r f; do
+      [[ -n "${f}" && -f "${f}" ]] || continue
+      fname="$(basename "${f}")"
+      package_belongs_to_app "${fname}" "${app_id}" || continue
+      ver="${fname#${app_id}-}"
+      ver="${ver%.tar.gz}"
+      if (( ${#rels[@]} > 0 )) && value_in_args "${ver}" "${rels[@]}"; then
+        continue
+      fi
+      fsize=$(( $(file_size_bytes "${f}") + $(file_size_bytes "${f}.sha256") ))
+      total_package_bytes=$((total_package_bytes + fsize))
+      fmtime="$(path_mtime_str "${f}")"
+      (( ofirst == 1 )) || orphans_json+=","
+      ofirst=0
+      orphans_json+="{\"filename\":\"$(json_escape "${fname}")\",\"version\":\"$(json_escape "${ver}")\",\"size_bytes\":${fsize},\"mtime\":\"$(json_escape "${fmtime}")\"}"
+    done < <(ls -1t "${PACKAGES_DIR}/${app_id}"-*.tar.gz 2>/dev/null || true)
+  fi
+  orphans_json+="]"
+
+  printf '{"id":"%s","category":"%s","current_version":"%s","total_release_bytes":%s,"total_package_bytes":%s,"items":%s,"orphan_packages":%s}\n' \
+    "$(json_escape "${app_id}")" "$(json_escape "${category}")" "$(json_escape "${current_name}")" \
+    "${total_release_bytes}" "${total_package_bytes}" "${items_json}" "${orphans_json}"
+}
+
+cmd_delete_release() {
+  local category="" app_id="" release_id="" keep_package="0" json_mode="0"
+  local pos=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --keep-package) keep_package="1"; shift ;;
+      --json) json_mode="1"; shift ;;
+      -*) fail "未知参数: $1" ;;
+      *) pos+=("$1"); shift ;;
+    esac
+  done
+  (( ${#pos[@]} == 3 )) || fail "用法: pkctl delete-release <backend|frontend> <id> <release_id> [--keep-package] [--json]"
+  category="${pos[0]}"
+  app_id="${pos[1]}"
+  release_id="${pos[2]}"
+
+  local base_dir
+  base_dir="$(resolve_app_base_dir "${category}" "${app_id}")"
+  validate_id "${release_id}"
+
+  local current_link="${base_dir}/current"
+  local current_name=""
+  if [[ -L "${current_link}" ]]; then
+    current_name="$(basename "$(readlink "${current_link}")")"
+  fi
+  if [[ -n "${current_name}" && "${release_id}" == "${current_name}" ]]; then
+    fail "禁止删除当前正在生效的版本: ${release_id}（请先发布新版本或回滚到其他版本）"
+  fi
+
+  local release_dir="${base_dir}/releases/${release_id}"
+  local deleted_release="false" deleted_package="false" freed_bytes=0
+  if [[ -d "${release_dir}" ]]; then
+    local rsize
+    rsize="$(dir_size_bytes "${release_dir}")"
+    freed_bytes=$((freed_bytes + rsize))
+    rm -rf "${base_dir}/releases/${release_id:?}"
+    deleted_release="true"
+  fi
+
+  if [[ "${keep_package}" == "0" ]]; then
+    local pkg_file="${PACKAGES_DIR}/${app_id}-${release_id}.tar.gz"
+    local sha_file="${pkg_file}.sha256"
+    if [[ -f "${pkg_file}" || -f "${sha_file}" ]]; then
+      if [[ "${deleted_release}" == "true" ]] || package_belongs_to_app "${app_id}-${release_id}.tar.gz" "${app_id}"; then
+        freed_bytes=$((freed_bytes + $(file_size_bytes "${pkg_file}") + $(file_size_bytes "${sha_file}")))
+        rm -f "${pkg_file}" "${sha_file}"
+        deleted_package="true"
+      fi
+    fi
+  fi
+
+  if [[ "${deleted_release}" == "false" && "${deleted_package}" == "false" ]]; then
+    fail "指定历史版本及安装包均不存在: ${release_id}"
+  fi
+
+  audit_log "DELETE_RELEASE category=${category} id=${app_id} release=${release_id} freed_bytes=${freed_bytes}"
+
+  if [[ "${json_mode}" == "1" ]]; then
+    printf '{"ok":true,"id":"%s","category":"%s","version":"%s","deleted_release":%s,"deleted_package":%s,"freed_bytes":%s}\n' \
+      "$(json_escape "${app_id}")" "$(json_escape "${category}")" "$(json_escape "${release_id}")" \
+      "${deleted_release}" "${deleted_package}" "${freed_bytes}"
+  else
+    log "已删除版本 ${app_id}:${release_id}（释放 ${freed_bytes} bytes）"
+  fi
+}
+
+_prune_single_app() {
+  local category="$1"
+  local app_id="$2"
+  local keep="$3"
+  local keep_packages="$4"
+
+  local base_dir releases_dir current_link current_name=""
+  base_dir="$(resolve_app_base_dir "${category}" "${app_id}")"
+  releases_dir="${base_dir}/releases"
+  current_link="${base_dir}/current"
+  if [[ -L "${current_link}" ]]; then
+    current_name="$(basename "$(readlink "${current_link}")")"
+  fi
+
+  local kept_versions=()
+  local extra_keep="${keep}"
+  if [[ -n "${current_name}" ]]; then
+    kept_versions+=("${current_name}")
+    extra_keep=$((keep - 1))
+  fi
+
+  local rels=()
+  local r
+  while IFS= read -r r; do
+    [[ -n "${r}" ]] && rels+=("${r}")
+  done < <(list_releases_array "${releases_dir}")
+
+  local extra_kept=0 rsize
+  for r in "${rels[@]:-}"; do
+    [[ -n "${r}" ]] || continue
+    if [[ -n "${current_name}" && "${r}" == "${current_name}" ]]; then
+      continue
+    fi
+    if (( extra_kept < extra_keep )); then
+      extra_kept=$((extra_kept + 1))
+      kept_versions+=("${r}")
+      continue
+    fi
+    rsize="$(dir_size_bytes "${releases_dir}/${r}")"
+    PRUNE_FREED_BYTES=$((PRUNE_FREED_BYTES + rsize))
+    rm -rf "${releases_dir:?}/${r:?}"
+    PRUNE_DELETED_RELEASES+=("${app_id}:${r}")
+  done
+
+  if [[ "${keep_packages}" == "0" && -d "${PACKAGES_DIR}" ]]; then
+    local f fname ver fsize
+    while IFS= read -r f; do
+      [[ -n "${f}" && -f "${f}" ]] || continue
+      fname="$(basename "${f}")"
+      package_belongs_to_app "${fname}" "${app_id}" || continue
+      ver="${fname#${app_id}-}"
+      ver="${ver%.tar.gz}"
+      if (( ${#kept_versions[@]} > 0 )) && value_in_args "${ver}" "${kept_versions[@]}"; then
+        continue
+      fi
+      fsize=$(( $(file_size_bytes "${f}") + $(file_size_bytes "${f}.sha256") ))
+      PRUNE_FREED_BYTES=$((PRUNE_FREED_BYTES + fsize))
+      rm -f "${f}" "${f}.sha256"
+      PRUNE_DELETED_PACKAGES+=("${fname}")
+    done < <(ls -1t "${PACKAGES_DIR}/${app_id}"-*.tar.gz 2>/dev/null || true)
+  fi
+}
+
+cmd_prune_releases() {
+  local keep="1" keep_packages="0" json_mode="0"
+  local pos=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --keep)
+        [[ $# -ge 2 ]] || fail "--keep 缺少参数"
+        keep="$2"
+        shift 2
+        ;;
+      --keep-packages) keep_packages="1"; shift ;;
+      --json) json_mode="1"; shift ;;
+      -*) fail "未知参数: $1" ;;
+      *) pos+=("$1"); shift ;;
+    esac
+  done
+
+  local mode="single" category="" app_id="" target_label=""
+  if (( ${#pos[@]} == 1 )) && [[ "${pos[0]}" == "all" ]]; then
+    mode="all"
+    target_label="all"
+  elif (( ${#pos[@]} == 2 )); then
+    mode="single"
+    category="${pos[0]}"
+    app_id="${pos[1]}"
+    resolve_app_base_dir "${category}" "${app_id}" >/dev/null
+    target_label="${category}:${app_id}"
+  else
+    fail "用法: pkctl prune-releases <backend|frontend> <id> [--keep N] [--keep-packages] [--json] | pkctl prune-releases all [--keep N] [--keep-packages] [--json]"
+  fi
+
+  [[ "${keep}" =~ ^[0-9]+$ ]] || fail "--keep 必须是大于等于 1 的整数: ${keep}"
+  (( keep >= 1 )) || fail "--keep 必须是大于等于 1 的整数: ${keep}"
+
+  PRUNE_FREED_BYTES=0
+  PRUNE_DELETED_RELEASES=()
+  PRUNE_DELETED_PACKAGES=()
+
+  if [[ "${mode}" == "single" ]]; then
+    _prune_single_app "${category}" "${app_id}" "${keep}" "${keep_packages}"
+  else
+    local d id
+    shopt -s nullglob
+    for d in "${APPS_BACKEND_DIR}"/*/; do
+      [[ -d "${d}" ]] || continue
+      id="$(basename "${d}")"
+      _prune_single_app "backend" "${id}" "${keep}" "${keep_packages}"
+    done
+    for d in "${APPS_FRONTEND_DIR}"/*/; do
+      [[ -d "${d}" ]] || continue
+      id="$(basename "${d}")"
+      _prune_single_app "frontend" "${id}" "${keep}" "${keep_packages}"
+    done
+    shopt -u nullglob
+  fi
+
+  audit_log "PRUNE_RELEASES target=${target_label} keep=${keep} releases=${#PRUNE_DELETED_RELEASES[@]} packages=${#PRUNE_DELETED_PACKAGES[@]} freed_bytes=${PRUNE_FREED_BYTES}"
+
+  if [[ "${json_mode}" == "1" ]]; then
+    local dr_json="[" dp_json="[" first=1 item=""
+    for item in "${PRUNE_DELETED_RELEASES[@]:-}"; do
+      [[ -n "${item}" ]] || continue
+      (( first == 1 )) || dr_json+=","
+      first=0
+      dr_json+="\"$(json_escape "${item}")\""
+    done
+    dr_json+="]"
+
+    first=1
+    for item in "${PRUNE_DELETED_PACKAGES[@]:-}"; do
+      [[ -n "${item}" ]] || continue
+      (( first == 1 )) || dp_json+=","
+      first=0
+      dp_json+="\"$(json_escape "${item}")\""
+    done
+    dp_json+="]"
+
+    printf '{"ok":true,"target":"%s","keep":%s,"deleted_releases_count":%s,"deleted_packages_count":%s,"freed_bytes":%s,"deleted_releases":%s,"deleted_packages":%s}\n' \
+      "$(json_escape "${target_label}")" "${keep}" "${#PRUNE_DELETED_RELEASES[@]}" "${#PRUNE_DELETED_PACKAGES[@]}" \
+      "${PRUNE_FREED_BYTES}" "${dr_json}" "${dp_json}"
+  else
+    log "清理完成 (${target_label})：删除 ${#PRUNE_DELETED_RELEASES[@]} 个历史版本，${#PRUNE_DELETED_PACKAGES[@]} 个安装包，释放 ${PRUNE_FREED_BYTES} bytes"
+  fi
+}
+
+cmd_logs() {
+  local app_id="${1:-}"
+  [[ -n "${app_id}" ]] || fail "用法: pkctl logs <id> [lines] [-f]"
+  shift
+  validate_id "${app_id}"
+
+  local lines="200" follow="0"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -f|--follow) follow="1"; shift ;;
+      [0-9]*) lines="$1"; shift ;;
+      *) fail "未知参数: $1" ;;
+    esac
+  done
+
+  local log_file="${LOGS_DIR}/${app_id}/info.log"
+  local service_name
+  service_name="$(read_meta_var "${APPS_BACKEND_DIR}/${app_id}/meta.env" "SERVICE_NAME")"
+  service_name="${service_name:-${app_id}}"
+
+  if [[ -f "${log_file}" ]]; then
+    if [[ "${follow}" == "1" ]]; then
+      exec tail -n "${lines}" -f "${log_file}"
+    else
+      tail -n "${lines}" "${log_file}"
+    fi
+  elif [[ "${PK_TEST_MODE}" != "1" ]] && command -v journalctl >/dev/null 2>&1; then
+    if [[ "${follow}" == "1" ]]; then
+      exec journalctl -u "${service_name}" -n "${lines}" -f --no-pager
+    else
+      journalctl -u "${service_name}" -n "${lines}" --no-pager
+    fi
+  else
+    fail "未找到日志文件: ${log_file}"
+  fi
+}
+
+cmd_health() {
+  local failed=0 d id meta service_name port socketio_port nginx_mismatch state
+  shopt -s nullglob
+  for d in "${APPS_BACKEND_DIR}"/*/; do
+    id="$(basename "${d}")"
+    meta="${d}meta.env"
+    service_name="$(read_meta_var "${meta}" "SERVICE_NAME")"
+    service_name="${service_name:-${id}}"
+    port="$(resolve_backend_port "${id}")"
+    socketio_port="$(resolve_backend_socketio_port "${id}")"
+    state="$(get_service_state "${service_name}")"
+    if [[ "${state}" == "active" ]]; then
+      if [[ -z "${port}" ]] || is_port_listening "${port}"; then
+        printf '[OK]   %-26s state=%s port=%s\n' "${id}" "${state}" "${port:--}"
+      else
+        printf '[WARN] %-26s state=%s port=%s (端口尚未就绪)\n' "${id}" "${state}" "${port}"
+        failed=1
+      fi
+    else
+      printf '[DOWN] %-26s state=%s port=%s\n' "${id}" "${state}" "${port:--}"
+    fi
+    nginx_mismatch="$(check_backend_nginx_port "${id}" "${port}" "${socketio_port}" || true)"
+    if [[ -n "${nginx_mismatch}" ]]; then
+      printf '[WARN] %-26s nginx upstream mismatch (%s)\n' "${id}" "${nginx_mismatch}"
+      failed=1
+    fi
+  done
+  shopt -u nullglob
+
+  if [[ "${PK_TEST_MODE}" != "1" ]] && command -v nginx >/dev/null 2>&1; then
+    if nginx -t >/dev/null 2>&1; then
+      printf '[OK]   nginx config valid\n'
+    else
+      printf '[FAIL] nginx -t failed\n'
+      failed=1
+    fi
+  fi
+  return "${failed}"
+}
+
+show_usage() {
+  cat <<'EOF'
+用法: pkctl <命令> [参数]
+
+命令:
+  init [--gateway-port 80]                                初始化宿主机 /opt/prokeeper 目录与 Nginx 入口
+  deploy-backend <id> <tarball> <release_id> [options]    发布并启动后端服务
+  deploy-frontend <id> <tarball> <release_id> [options]   发布前端静态资源并重载 Nginx
+  rollback <backend|frontend> <id> [release_id]           原子回滚至指定或上一历史版本
+  start|stop|restart <id|all>                             启动 / 停止 / 重启后端服务
+  status [--json]                                         查看全部已部署项目状态与版本
+  releases <backend|frontend> <id> [--json]               查看可用历史版本与占用空间
+  delete-release <backend|frontend> <id> <ver> [opts]     删除指定历史版本与安装包（禁止删除当前版本）
+  prune-releases <backend|frontend> <id> | all [opts]     按保留份数清理过期历史版本与安装包
+  logs <id> [lines] [-f]                                  查看服务运行日志
+  health                                                  一键巡检服务端口与 Nginx 状态
+  nginx-reload                                            校验并热重载 Nginx
+EOF
+}
+
+main() {
+  local cmd="${1:-help}"
+  (( $# == 0 )) || shift
+  case "${cmd}" in
+    init) cmd_init "$@" ;;
+    deploy-backend) cmd_deploy_backend "$@" ;;
+    deploy-frontend) cmd_deploy_frontend "$@" ;;
+    rollback) cmd_rollback "$@" ;;
+    start|stop|restart) cmd_service_op "${cmd}" "$@" ;;
+    status) cmd_status "$@" ;;
+    releases) cmd_releases "$@" ;;
+    delete-release) cmd_delete_release "$@" ;;
+    prune-releases) cmd_prune_releases "$@" ;;
+    logs) cmd_logs "$@" ;;
+    health) cmd_health "$@" ;;
+    nginx-reload) reload_nginx ;;
+    help|-h|--help) show_usage ;;
+    *) show_usage; fail "不支持的命令: ${cmd}" ;;
+  esac
+}
+
+main "$@"

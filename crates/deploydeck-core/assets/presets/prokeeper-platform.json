@@ -1,0 +1,298 @@
+{
+  "schema_version": 1,
+  "projects": [
+    {
+      "id": "prokeeper-platform-ui",
+      "name": "ProKeeper 平台主壳前端",
+      "group": "prokeeper-platform",
+      "category": "frontend",
+      "type": "frontend-static",
+      "description": "qiankun 微前端主壳：统一登录、菜单导航、RBAC 权限与子应用加载",
+      "repo_dir": ".",
+      "build_cmd": "cd frontend && corepack pnpm build:components && corepack pnpm build:platform",
+      "artifact_dir": "frontend/apps/prokeeper-platform-ui/dist",
+      "mount_mode": "root",
+      "mount_path": "/",
+      "service_name": "prokeeper-platform-ui",
+      "depends_on": [
+        "prokeeper-bip-server"
+      ],
+      "builtin": true
+    },
+    {
+      "id": "prokeeper-bip-ui",
+      "name": "BIP 基础信息前端",
+      "group": "prokeeper-platform",
+      "category": "frontend",
+      "type": "frontend-static",
+      "description": "BIP 基础信息域 qiankun 子应用（工厂、员工、消息等）",
+      "repo_dir": ".",
+      "build_cmd": "cd frontend && corepack pnpm build:components && corepack pnpm build:bip",
+      "artifact_dir": "frontend/apps/prokeeper-bip-ui/dist",
+      "mount_mode": "subpath",
+      "mount_path": "/prokeeper-bip-ui/",
+      "micro_app": {
+        "name": "prokeeper-bip",
+        "activeRule": "/bip",
+        "routePath": "/bip/*"
+      },
+      "service_name": "prokeeper-bip-ui",
+      "builtin": true
+    },
+    {
+      "id": "prokeeper-wmp-ui",
+      "name": "WMP 仓储管理前端",
+      "group": "prokeeper-platform",
+      "category": "frontend",
+      "type": "frontend-static",
+      "description": "WMP 仓储管理域 qiankun 子应用（库区库位、库存、订单、作业、打印）",
+      "repo_dir": ".",
+      "build_cmd": "cd frontend && corepack pnpm build:components && corepack pnpm build:wmp",
+      "artifact_dir": "frontend/apps/prokeeper-wmp-ui/dist",
+      "mount_mode": "subpath",
+      "mount_path": "/prokeeper-wmp-ui/",
+      "micro_app": {
+        "name": "prokeeper-wmp",
+        "activeRule": "/wmp",
+        "routePath": "/wmp/*"
+      },
+      "service_name": "prokeeper-wmp-ui",
+      "builtin": true
+    },
+    {
+      "id": "prokeeper-wcp-ui",
+      "name": "WCP 设备控制前端",
+      "group": "prokeeper-platform",
+      "category": "frontend",
+      "type": "frontend-static",
+      "description": "WCP 设备控制域 qiankun 子应用（设备通道、传输规则、仿真联调）",
+      "repo_dir": ".",
+      "build_cmd": "cd frontend && corepack pnpm build:components && corepack pnpm build:wcp",
+      "artifact_dir": "frontend/apps/prokeeper-wcp-ui/dist",
+      "mount_mode": "subpath",
+      "mount_path": "/prokeeper-wcp-ui/",
+      "micro_app": {
+        "name": "prokeeper-wcp",
+        "activeRule": "/wcp",
+        "routePath": "/wcp/*"
+      },
+      "service_name": "prokeeper-wcp-ui",
+      "builtin": true
+    },
+    {
+      "id": "prokeeper-dvp-ui",
+      "name": "DVP 数据可视化前端",
+      "group": "prokeeper-platform",
+      "category": "frontend",
+      "type": "frontend-static",
+      "description": "DVP 数据可视化域 qiankun 子应用（3D 场景、数字大屏、跟随监控）",
+      "repo_dir": ".",
+      "build_cmd": "cd frontend && corepack pnpm build:components && corepack pnpm build:dvp",
+      "artifact_dir": "frontend/apps/prokeeper-dvp-ui/dist",
+      "mount_mode": "subpath",
+      "mount_path": "/prokeeper-dvp-ui/",
+      "micro_app": {
+        "name": "prokeeper-dvp",
+        "activeRule": "/dvp",
+        "routePath": "/dvp/*"
+      },
+      "service_name": "prokeeper-dvp-ui",
+      "builtin": true
+    },
+    {
+      "id": "prokeeper-msp-ui",
+      "name": "MSP 数字孪生仿真前端",
+      "group": "prokeeper-platform",
+      "category": "frontend",
+      "type": "frontend-static",
+      "description": "MSP 数字孪生仿真域 qiankun 子应用（孪生现场、设备仿真、调度）",
+      "repo_dir": ".",
+      "build_cmd": "cd frontend && corepack pnpm build:components && corepack pnpm build:msp",
+      "artifact_dir": "frontend/apps/prokeeper-msp-ui/dist",
+      "mount_mode": "subpath",
+      "mount_path": "/prokeeper-msp-ui/",
+      "micro_app": {
+        "name": "prokeeper-msp",
+        "activeRule": "/msp",
+        "routePath": "/msp/*"
+      },
+      "service_name": "prokeeper-msp-ui",
+      "builtin": true
+    },
+    {
+      "id": "prokeeper-bip-server",
+      "name": "BIP 基础信息与平台组合后端",
+      "group": "prokeeper-platform",
+      "category": "backend",
+      "type": "quarkus-fastjar",
+      "description": "承载 qiqb-platform 认证/权限/审计/消息/Socket.IO(9093) 与 BIP 基础信息域",
+      "repo_dir": ".",
+      "build_cmd": "./scripts/build-backend.sh -pl servers/prokeeper-bip-server -am package -DskipTests",
+      "artifact_dir": "backend/servers/prokeeper-bip-server/target/quarkus-app",
+      "service_name": "prokeeper-bip-server",
+      "port": 6516,
+      "dubbo_port": 20901,
+      "socketio_port": 9093,
+      "jvm_opts": "-Xms512m -Xmx1024m",
+      "config_template": "deploy/templates/config/prokeeper-bip-server.application.properties.example",
+      "api_routes": [
+        {
+          "prefix": "/api/qiqb_platform",
+          "strip_prefix": "/api",
+          "max_body_size": "100m"
+        },
+        {
+          "prefix": "/api/qiqb/audit",
+          "strip_prefix": "/api",
+          "max_body_size": "100m"
+        },
+        {
+          "prefix": "/api/prokeeper_bip",
+          "strip_prefix": "/api",
+          "max_body_size": "100m"
+        }
+      ],
+      "conflicts_with": [
+        "prokeeper-platform-server"
+      ],
+      "builtin": true
+    },
+    {
+      "id": "prokeeper-wmp-server",
+      "name": "WMP 仓储管理后端",
+      "group": "prokeeper-platform",
+      "category": "backend",
+      "type": "quarkus-fastjar",
+      "description": "仓储结构、库存、作业、订单与标签打印服务端（依赖 Redis / MariaDB / Consul）",
+      "repo_dir": ".",
+      "build_cmd": "./scripts/build-backend.sh -pl servers/prokeeper-wmp-server -am package -DskipTests",
+      "artifact_dir": "backend/servers/prokeeper-wmp-server/target/quarkus-app",
+      "service_name": "prokeeper-wmp-server",
+      "port": 6512,
+      "dubbo_port": 20902,
+      "jvm_opts": "-Xms512m -Xmx1536m -Djava.awt.headless=true",
+      "config_template": "deploy/templates/config/prokeeper-wmp-server.application.properties.example",
+      "api_routes": [
+        {
+          "prefix": "/api/prokeeper_wmp",
+          "strip_prefix": "/api",
+          "max_body_size": "100m"
+        }
+      ],
+      "builtin": true
+    },
+    {
+      "id": "prokeeper-wcp-server",
+      "name": "WCP 设备控制后端",
+      "group": "prokeeper-platform",
+      "category": "backend",
+      "type": "quarkus-fastjar",
+      "description": "设备调度、传输规则与 WCP-WMP 联动服务端（依赖 RabbitMQ / MariaDB / Consul）",
+      "repo_dir": ".",
+      "build_cmd": "./scripts/build-backend.sh -pl servers/prokeeper-wcp-server -am package -DskipTests",
+      "artifact_dir": "backend/servers/prokeeper-wcp-server/target/quarkus-app",
+      "service_name": "prokeeper-wcp-server",
+      "port": 6511,
+      "dubbo_port": 20903,
+      "jvm_opts": "-Xms512m -Xmx1536m",
+      "config_template": "deploy/templates/config/prokeeper-wcp-server.application.properties.example",
+      "api_routes": [
+        {
+          "prefix": "/api/prokeeper_wcp",
+          "strip_prefix": "/api",
+          "max_body_size": "100m"
+        },
+        {
+          "prefix": "/api/wcp",
+          "rewrite_from": "^/api/wcp(.*)$",
+          "rewrite_to": "/prokeeper_wcp$1",
+          "max_body_size": "100m"
+        }
+      ],
+      "builtin": true
+    },
+    {
+      "id": "prokeeper-dvp-server",
+      "name": "DVP 数据可视化后端",
+      "group": "prokeeper-platform",
+      "category": "backend",
+      "type": "quarkus-fastjar",
+      "description": "3D 场景资源、GLB 模型与大屏统计服务端（支持 SockJS WebSocket 及 200M 上传）",
+      "repo_dir": ".",
+      "build_cmd": "./scripts/build-backend.sh -pl servers/prokeeper-dvp-server -am package -DskipTests",
+      "artifact_dir": "backend/servers/prokeeper-dvp-server/target/quarkus-app",
+      "service_name": "prokeeper-dvp-server",
+      "port": 6514,
+      "dubbo_port": 20904,
+      "jvm_opts": "-Xms512m -Xmx1024m",
+      "config_template": "deploy/templates/config/prokeeper-dvp-server.application.properties.example",
+      "api_routes": [
+        {
+          "prefix": "/api/prokeeper_dvp",
+          "strip_prefix": "/api",
+          "websocket": true,
+          "max_body_size": "200m"
+        }
+      ],
+      "builtin": true
+    },
+    {
+      "id": "prokeeper-msp-server",
+      "name": "MSP 数字孪生仿真后端",
+      "group": "prokeeper-platform",
+      "category": "backend",
+      "type": "quarkus-fastjar",
+      "description": "数字孪生仿真内核与设备通道服务端",
+      "repo_dir": ".",
+      "build_cmd": "./scripts/build-backend.sh -pl servers/prokeeper-msp-server -am package -DskipTests",
+      "artifact_dir": "backend/servers/prokeeper-msp-server/target/quarkus-app",
+      "service_name": "prokeeper-msp-server",
+      "port": 6520,
+      "dubbo_port": 20909,
+      "jvm_opts": "-Xms512m -Xmx1024m",
+      "config_template": "deploy/templates/config/prokeeper-msp-server.application.properties.example",
+      "api_routes": [
+        {
+          "prefix": "/api/prokeeper_msp",
+          "strip_prefix": "/api",
+          "max_body_size": "100m"
+        }
+      ],
+      "builtin": true
+    },
+    {
+      "id": "prokeeper-platform-server",
+      "name": "Platform 独立底座后端（可选）",
+      "group": "prokeeper-platform",
+      "category": "backend",
+      "type": "quarkus-fastjar",
+      "description": "独立平台底座（与 prokeeper-bip-server 共用 Socket.IO 9093，切勿在同机同启）",
+      "repo_dir": ".",
+      "build_cmd": "./scripts/build-backend.sh -pl servers/prokeeper-platform-server -am package -DskipTests",
+      "artifact_dir": "backend/servers/prokeeper-platform-server/target/quarkus-app",
+      "service_name": "prokeeper-platform-server",
+      "port": 6510,
+      "dubbo_port": 20900,
+      "socketio_port": 9093,
+      "jvm_opts": "-Xms512m -Xmx1024m",
+      "config_template": "deploy/templates/config/prokeeper-platform-server.application.properties.example",
+      "api_routes": [
+        {
+          "prefix": "/api/qiqb_platform",
+          "strip_prefix": "/api",
+          "max_body_size": "100m"
+        },
+        {
+          "prefix": "/api/qiqb/audit",
+          "strip_prefix": "/api",
+          "max_body_size": "100m"
+        }
+      ],
+      "optional": true,
+      "conflicts_with": [
+        "prokeeper-bip-server"
+      ],
+      "builtin": true
+    }
+  ]
+}

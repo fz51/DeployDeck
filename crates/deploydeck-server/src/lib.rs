@@ -1,0 +1,1464 @@
+use axum::{
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        Path, Query, Request, State,
+    },
+    http::{header, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
+    routing::{get, post, put},
+    Json, Router,
+};
+use deploydeck_core::{
+    error::CoreError,
+    models::{AppSettings, BackupBundle, Environment, Server, Service, Workflow, Workspace},
+    monitor,
+    nativehost::{
+        self, default_version, effective_deploy_root, DeployOptions,
+    },
+    packages,
+    tasks::{LaunchMeta, TaskEvent},
+    templates,
+    workflow::{self, WorkflowRunParams},
+    DeployEngine,
+};
+use futures_util::{SinkExt, Stream, StreamExt};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    convert::Infallible,
+    net::{SocketAddr, UdpSocket},
+    time::Duration,
+};
+use tokio::net::TcpListener;
+use tower_http::cors::CorsLayer;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub engine: DeployEngine,
+    pub desktop_token: String,
+    pub mode: String, // desktop-embedded | headless-hub
+    pub app_version: String,
+}
+
+struct ApiError(CoreError);
+
+impl From<CoreError> for ApiError {
+    fn from(err: CoreError) -> Self {
+        Self(err)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        match self.0 {
+            CoreError::BadRequest(msg) => {
+                (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
+            }
+            CoreError::NotFound(msg) => {
+                (StatusCode::NOT_FOUND, Json(json!({ "error": msg }))).into_response()
+            }
+            CoreError::Conflict {
+                message,
+                running_task,
+            } => (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": message,
+                    "code": "TASK_CONFLICT",
+                    "running_task": running_task
+                })),
+            )
+                .into_response(),
+            CoreError::Ssh(msg) => (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": msg })),
+            )
+                .into_response(),
+            other => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": other.to_string() })),
+            )
+                .into_response(),
+        }
+    }
+}
+
+type ApiResult<T> = Result<T, ApiError>;
+
+pub fn build_router(state: AppState) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(tower_http::cors::Any)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            header::ACCEPT,
+        ]);
+
+    let public = Router::new()
+        .route("/api/v1/health", get(health))
+        .route("/api/v1/system/handshake", get(system_handshake));
+
+    let protected = Router::new()
+        // 移动端预留配对信息
+        .route("/api/v1/mobile/pairing-info", get(mobile_pairing_info))
+        // 设置与备份
+        .route("/api/v1/settings", get(get_settings).put(update_settings))
+        .route("/api/v1/settings/rotate-token", post(rotate_token))
+        .route("/api/v1/backup/export", get(export_backup))
+        .route("/api/v1/backup/import", post(import_backup))
+        // 工作空间与模板
+        .route(
+            "/api/v1/workspaces",
+            get(list_workspaces).post(create_workspace),
+        )
+        .route(
+            "/api/v1/workspaces/import-prokeeper",
+            post(import_prokeeper),
+        )
+        .route(
+            "/api/v1/workspaces/{id}",
+            put(update_workspace).delete(delete_workspace),
+        )
+        .route("/api/v1/presets/workflows", get(list_workflow_templates))
+        // 环境
+        .route(
+            "/api/v1/environments",
+            get(list_environments).post(create_environment),
+        )
+        .route(
+            "/api/v1/environments/{id}",
+            put(update_environment).delete(delete_environment),
+        )
+        // 服务
+        .route("/api/v1/services", get(list_services).post(create_service))
+        .route(
+            "/api/v1/services/{id}",
+            put(update_service).delete(delete_service),
+        )
+        .route("/api/v1/microapps", get(get_microapps))
+        // 服务器管家与监控
+        .route("/api/v1/servers", get(list_servers).post(create_server))
+        .route(
+            "/api/v1/servers/{id}",
+            put(update_server).delete(delete_server),
+        )
+        .route("/api/v1/servers/{id}/check", post(check_server))
+        .route("/api/v1/servers/{id}/metrics", get(server_metrics))
+        .route("/api/v1/servers/{id}/init", post(init_server))
+        .route("/api/v1/servers/{id}/status", get(server_status))
+        .route(
+            "/api/v1/servers/{id}/logs/{service_id}",
+            get(server_service_logs),
+        )
+        .route(
+            "/api/v1/servers/{id}/config/{service_id}",
+            get(read_server_config).post(save_server_config),
+        )
+        .route(
+            "/api/v1/servers/{id}/releases/prune",
+            post(prune_server_releases),
+        )
+        .route(
+            "/api/v1/servers/{id}/releases/{service_id}",
+            get(list_server_releases),
+        )
+        .route(
+            "/api/v1/servers/{id}/releases/{service_id}/delete",
+            post(delete_server_releases),
+        )
+        .route("/api/v1/servers/{id}/terminal", get(server_terminal_ws))
+        // 自定义发布流程
+        .route(
+            "/api/v1/workflows",
+            get(list_workflows).post(create_workflow),
+        )
+        .route(
+            "/api/v1/workflows/{id}",
+            put(update_workflow).delete(delete_workflow),
+        )
+        .route("/api/v1/workflows/to-yaml", post(workflow_to_yaml))
+        .route("/api/v1/workflows/from-yaml", post(workflow_from_yaml))
+        // 本地离线包
+        .route("/api/v1/packages", get(list_local_packages))
+        .route("/api/v1/packages/delete", post(delete_local_packages))
+        .route("/api/v1/packages/prune", post(prune_local_packages))
+        // 发布预览与异步任务流
+        .route("/api/v1/deploy/preview", post(deploy_preview))
+        .route("/api/v1/tasks", get(list_tasks))
+        .route("/api/v1/tasks/deploy", post(launch_deploy_task))
+        .route("/api/v1/tasks/action", post(launch_action_task))
+        .route("/api/v1/tasks/workflow", post(launch_workflow_task))
+        .route("/api/v1/tasks/{id}", get(get_task))
+        .route("/api/v1/tasks/{id}/cancel", post(cancel_task))
+        .route("/api/v1/tasks/{id}/stream", get(stream_task))
+        .route_layer(middleware::from_fn_with_state(state.clone(), auth_guard));
+
+    public.merge(protected).layer(cors).with_state(state)
+}
+
+/// 启动内嵌 HTTP/SSE/WS 服务并返回实际监听地址
+pub async fn start_embedded_server(
+    state: AppState,
+    bind_addr: &str,
+) -> anyhow::Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
+    let listener = TcpListener::bind(bind_addr).await?;
+    let local_addr = listener.local_addr()?;
+    let router = build_router(state);
+    let handle = tokio::spawn(async move {
+        if let Err(err) = axum::serve(listener, router).await {
+            tracing::error!("deploydeck-server error: {err}");
+        }
+    });
+    Ok((local_addr, handle))
+}
+
+async fn auth_guard(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    if req.method() == Method::OPTIONS {
+        return next.run(req).await;
+    }
+    let remote_settings = state.engine.store.get_settings().remote_api;
+    let bearer = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .map(str::to_string);
+
+    let query_token = req.uri().query().and_then(|q| {
+        q.split('&').find_map(|pair| {
+            let (k, v) = pair.split_once('=')?;
+            if k == "token" {
+                Some(v.to_string())
+            } else {
+                None
+            }
+        })
+    });
+
+    let provided = bearer.or(query_token).unwrap_or_default();
+    let valid_desktop = !state.desktop_token.is_empty() && provided == state.desktop_token;
+    let valid_remote = !remote_settings.token.is_empty() && provided == remote_settings.token;
+
+    if valid_desktop || valid_remote {
+        return next.run(req).await;
+    }
+
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({ "error": "未授权访问：缺少或无效的认证令牌" })),
+    )
+        .into_response()
+}
+
+fn detect_lan_ip() -> Option<String> {
+    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("8.8.8.8:80").ok()?;
+    let addr = sock.local_addr().ok()?;
+    Some(addr.ip().to_string())
+}
+
+// ---------- System & Mobile Handshake ----------
+
+async fn health(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "app": "DeployDeck",
+        "version": state.app_version,
+        "mode": state.mode,
+        "data_dir": state.engine.store.data_dir(),
+    }))
+}
+
+async fn system_handshake(State(state): State<AppState>) -> Json<Value> {
+    let settings = state.engine.store.get_settings();
+    Json(json!({
+        "app": "DeployDeck",
+        "display_name": "发布台",
+        "protocol_version": "1.0",
+        "version": state.app_version,
+        "mode": state.mode,
+        "device_name": settings.remote_api.device_name,
+        "remote_api_enabled": settings.remote_api.enabled,
+        "capabilities": [
+            "workspaces",
+            "environments",
+            "native_host_deploy",
+            "custom_workflows",
+            "offline_packages",
+            "server_metrics",
+            "remote_config",
+            "rollback",
+            "sse_logs",
+            "terminal_pty"
+        ]
+    }))
+}
+
+async fn mobile_pairing_info(State(state): State<AppState>) -> Json<Value> {
+    let settings = state.engine.store.get_settings();
+    let mut endpoints = vec![format!("http://127.0.0.1:{}", settings.remote_api.port)];
+    if let Some(ip) = detect_lan_ip() {
+        endpoints.insert(0, format!("http://{ip}:{}", settings.remote_api.port));
+    }
+    Json(json!({
+        "protocol_version": "1.0",
+        "enabled": settings.remote_api.enabled,
+        "device_name": settings.remote_api.device_name,
+        "bind_host": settings.remote_api.bind_host,
+        "port": settings.remote_api.port,
+        "endpoints": endpoints,
+        "token": settings.remote_api.token,
+        "capabilities": ["deploy", "workflows", "server_metrics", "rollback", "sse_logs"]
+    }))
+}
+
+// ---------- Settings & Backup ----------
+
+async fn get_settings(State(state): State<AppState>) -> Json<AppSettings> {
+    Json(state.engine.store.get_settings())
+}
+
+async fn update_settings(
+    State(state): State<AppState>,
+    Json(body): Json<AppSettings>,
+) -> ApiResult<Json<AppSettings>> {
+    Ok(Json(state.engine.store.update_settings(body)?))
+}
+
+async fn rotate_token(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let token = state.engine.store.rotate_remote_token()?;
+    Ok(Json(json!({ "token": token })))
+}
+
+#[derive(Deserialize)]
+struct ExportQuery {
+    #[serde(default)]
+    include_secrets: bool,
+}
+
+async fn export_backup(
+    State(state): State<AppState>,
+    Query(q): Query<ExportQuery>,
+) -> Json<BackupBundle> {
+    Json(state.engine.store.export_backup(q.include_secrets))
+}
+
+async fn import_backup(
+    State(state): State<AppState>,
+    Json(bundle): Json<BackupBundle>,
+) -> ApiResult<Json<Value>> {
+    state.engine.store.import_backup(bundle)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- Workspaces ----------
+
+async fn list_workspaces(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({ "workspaces": state.engine.store.list_workspaces() }))
+}
+
+async fn create_workspace(
+    State(state): State<AppState>,
+    Json(ws): Json<Workspace>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let saved = state.engine.store.save_workspace(ws)?;
+    Ok((StatusCode::CREATED, Json(json!({ "workspace": saved }))))
+}
+
+async fn update_workspace(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(mut ws): Json<Workspace>,
+) -> ApiResult<Json<Value>> {
+    ws.id = id;
+    let saved = state.engine.store.save_workspace(ws)?;
+    Ok(Json(json!({ "workspace": saved })))
+}
+
+async fn delete_workspace(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    state.engine.store.delete_workspace(&id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct ImportProKeeperReq {
+    #[serde(default)]
+    repo_root: String,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+async fn import_prokeeper(
+    State(state): State<AppState>,
+    Json(req): Json<ImportProKeeperReq>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let ws = state
+        .engine
+        .store
+        .import_prokeeper_preset(&req.repo_root, req.name.as_deref())?;
+    let envs = state.engine.store.list_environments(Some(&ws.id));
+    let services = state.engine.store.list_services(Some(&ws.id));
+    let workflows = state.engine.store.list_workflows(Some(&ws.id));
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "workspace": ws,
+            "environments": envs,
+            "services": services,
+            "workflows": workflows
+        })),
+    ))
+}
+
+async fn list_workflow_templates() -> ApiResult<Json<Value>> {
+    Ok(Json(json!({ "templates": templates::workflow_templates()? })))
+}
+
+// ---------- Environments ----------
+
+#[derive(Deserialize)]
+struct WsFilter {
+    workspace_id: Option<String>,
+}
+
+async fn list_environments(
+    State(state): State<AppState>,
+    Query(q): Query<WsFilter>,
+) -> Json<Value> {
+    Json(json!({
+        "environments": state.engine.store.list_environments(q.workspace_id.as_deref())
+    }))
+}
+
+async fn create_environment(
+    State(state): State<AppState>,
+    Json(env): Json<Environment>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let saved = state.engine.store.save_environment(env)?;
+    Ok((StatusCode::CREATED, Json(json!({ "environment": saved }))))
+}
+
+async fn update_environment(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(mut env): Json<Environment>,
+) -> ApiResult<Json<Value>> {
+    env.id = id;
+    let saved = state.engine.store.save_environment(env)?;
+    Ok(Json(json!({ "environment": saved })))
+}
+
+async fn delete_environment(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    state.engine.store.delete_environment(&id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- Services ----------
+
+async fn list_services(
+    State(state): State<AppState>,
+    Query(q): Query<WsFilter>,
+) -> Json<Value> {
+    Json(json!({
+        "services": state.engine.store.list_services(q.workspace_id.as_deref())
+    }))
+}
+
+async fn create_service(
+    State(state): State<AppState>,
+    Json(svc): Json<Service>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let saved = state.engine.store.save_service(svc)?;
+    Ok((StatusCode::CREATED, Json(json!({ "service": saved }))))
+}
+
+async fn update_service(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(mut svc): Json<Service>,
+) -> ApiResult<Json<Value>> {
+    svc.id = id;
+    let saved = state.engine.store.save_service(svc)?;
+    Ok(Json(json!({ "service": saved })))
+}
+
+async fn delete_service(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<WsFilter>,
+) -> ApiResult<Json<Value>> {
+    state
+        .engine
+        .store
+        .delete_service(q.workspace_id.as_deref(), &id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct MicroAppsQuery {
+    workspace_id: Option<String>,
+    env_id: Option<String>,
+    server_id: Option<String>,
+}
+
+async fn get_microapps(
+    State(state): State<AppState>,
+    Query(q): Query<MicroAppsQuery>,
+) -> Json<Value> {
+    let services = state.engine.store.list_services(q.workspace_id.as_deref());
+    let env = q
+        .env_id
+        .as_deref()
+        .and_then(|id| state.engine.store.get_environment(id));
+    let srv = q
+        .server_id
+        .as_deref()
+        .and_then(|id| state.engine.store.get_server_sanitized(id));
+    Json(nativehost::generate_microapps_config(
+        &services,
+        srv.as_ref(),
+        env.as_ref(),
+    ))
+}
+
+// ---------- Servers & Monitor ----------
+
+#[derive(Deserialize)]
+struct EnvQuery {
+    env_id: Option<String>,
+    workspace_id: Option<String>,
+    lines: Option<usize>,
+}
+
+async fn list_servers(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({ "servers": state.engine.store.list_servers() }))
+}
+
+async fn create_server(
+    State(state): State<AppState>,
+    Json(srv): Json<Server>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let saved = state.engine.store.save_server(srv)?;
+    Ok((StatusCode::CREATED, Json(json!({ "server": saved }))))
+}
+
+async fn update_server(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(mut srv): Json<Server>,
+) -> ApiResult<Json<Value>> {
+    srv.id = id;
+    let saved = state.engine.store.save_server(srv)?;
+    Ok(Json(json!({ "server": saved })))
+}
+
+async fn delete_server(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    state.engine.store.delete_server(&id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn check_server(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<EnvQuery>,
+) -> ApiResult<Json<Value>> {
+    let runner = state.engine.ssh_runner(&id)?;
+    let env = q
+        .env_id
+        .as_deref()
+        .and_then(|eid| state.engine.store.get_environment(eid));
+    let root = effective_deploy_root(env.as_ref(), runner.server());
+    let res = monitor::check_server(&runner, &root).await?;
+    Ok(Json(serde_json::to_value(res).unwrap()))
+}
+
+async fn server_metrics(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<EnvQuery>,
+) -> ApiResult<Json<Value>> {
+    let runner = state.engine.ssh_runner(&id)?;
+    let env = q
+        .env_id
+        .as_deref()
+        .and_then(|eid| state.engine.store.get_environment(eid));
+    let root = effective_deploy_root(env.as_ref(), runner.server());
+    let metrics = monitor::collect_metrics(&runner, &root).await;
+    Ok(Json(serde_json::to_value(metrics).unwrap()))
+}
+
+async fn init_server(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<EnvQuery>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let srv = state.engine.store.get_server_decrypted(&id)?;
+    let env = q
+        .env_id
+        .as_deref()
+        .and_then(|eid| state.engine.store.get_environment(eid));
+    let engine = state.engine.clone();
+    let srv_name = srv.name.clone();
+    let ws_id = q.workspace_id.unwrap_or_default();
+    let env_id = q.env_id.unwrap_or_default();
+
+    let summary = state.engine.tasks.launch(
+        LaunchMeta {
+            title: format!("初始化服务器 {srv_name}"),
+            action: "init".into(),
+            workspace_id: ws_id,
+            env_id,
+            server_id: id.clone(),
+            server_name: srv_name,
+            service_ids: vec!["all".into()],
+            version: String::new(),
+        },
+        move |handle| async move {
+            let runner = engine.ssh_runner(&id)?;
+            nativehost::init_server(
+                &runner,
+                env.as_ref(),
+                Some(&handle.cancel),
+                Some(handle.log_callback()),
+                Some(handle.progress_callback()),
+            )
+            .await
+        },
+    )?;
+    Ok((StatusCode::ACCEPTED, Json(json!({ "task": summary }))))
+}
+
+async fn server_status(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<EnvQuery>,
+) -> ApiResult<Json<Value>> {
+    let runner = state.engine.ssh_runner(&id)?;
+    let env = q
+        .env_id
+        .as_deref()
+        .and_then(|eid| state.engine.store.get_environment(eid));
+    let root = effective_deploy_root(env.as_ref(), runner.server());
+    let doc = nativehost::fetch_remote_status(&runner, &root).await?;
+    Ok(Json(doc))
+}
+
+async fn server_service_logs(
+    State(state): State<AppState>,
+    Path((id, service_id)): Path<(String, String)>,
+    Query(q): Query<EnvQuery>,
+) -> ApiResult<Json<Value>> {
+    let runner = state.engine.ssh_runner(&id)?;
+    let env = q
+        .env_id
+        .as_deref()
+        .and_then(|eid| state.engine.store.get_environment(eid));
+    let root = effective_deploy_root(env.as_ref(), runner.server());
+    let text = nativehost::remote_service_action(
+        &runner,
+        &root,
+        "logs",
+        &service_id,
+        None,
+        None,
+        q.lines.unwrap_or(200),
+        None,
+        None,
+    )
+    .await?;
+    Ok(Json(json!({ "logs": text })))
+}
+
+async fn read_server_config(
+    State(state): State<AppState>,
+    Path((id, service_id)): Path<(String, String)>,
+    Query(q): Query<EnvQuery>,
+) -> ApiResult<Json<Value>> {
+    let runner = state.engine.ssh_runner(&id)?;
+    let env = q
+        .env_id
+        .as_deref()
+        .and_then(|eid| state.engine.store.get_environment(eid));
+    let root = effective_deploy_root(env.as_ref(), runner.server());
+    let cfg = nativehost::read_remote_config(&runner, &root, &service_id).await?;
+    Ok(Json(serde_json::to_value(cfg).unwrap()))
+}
+
+#[derive(Deserialize)]
+struct SaveConfigReq {
+    env_id: Option<String>,
+    workspace_id: Option<String>,
+    application_properties: Option<String>,
+    service_env: Option<String>,
+    #[serde(default)]
+    restart_after: bool,
+}
+
+async fn save_server_config(
+    State(state): State<AppState>,
+    Path((id, service_id)): Path<(String, String)>,
+    Json(req): Json<SaveConfigReq>,
+) -> ApiResult<Json<Value>> {
+    let runner = state.engine.ssh_runner(&id)?;
+    let env = req
+        .env_id
+        .as_deref()
+        .and_then(|eid| state.engine.store.get_environment(eid));
+    let root = effective_deploy_root(env.as_ref(), runner.server());
+    let svc = state
+        .engine
+        .store
+        .get_service(req.workspace_id.as_deref(), &service_id);
+    let res = nativehost::save_remote_config(
+        &runner,
+        &root,
+        svc.as_ref(),
+        &service_id,
+        req.application_properties.as_deref(),
+        req.service_env.as_deref(),
+        req.restart_after,
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+async fn list_server_releases(
+    State(state): State<AppState>,
+    Path((id, service_id)): Path<(String, String)>,
+    Query(q): Query<EnvQuery>,
+) -> ApiResult<Json<Value>> {
+    let runner = state.engine.ssh_runner(&id)?;
+    let env = q
+        .env_id
+        .as_deref()
+        .and_then(|eid| state.engine.store.get_environment(eid));
+    let root = effective_deploy_root(env.as_ref(), runner.server());
+    let svc = state
+        .engine
+        .store
+        .get_service(q.workspace_id.as_deref(), &service_id);
+    let data = nativehost::fetch_remote_releases(
+        &runner,
+        &root,
+        &service_id,
+        svc.as_ref().map(|s| s.category.as_str()),
+    )
+    .await?;
+    Ok(Json(data))
+}
+
+#[derive(Deserialize)]
+struct DeleteReleasesReq {
+    env_id: Option<String>,
+    workspace_id: Option<String>,
+    versions: Vec<String>,
+    #[serde(default = "default_true_bool")]
+    delete_package: bool,
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+async fn delete_server_releases(
+    State(state): State<AppState>,
+    Path((id, service_id)): Path<(String, String)>,
+    Json(req): Json<DeleteReleasesReq>,
+) -> ApiResult<Json<Value>> {
+    let runner = state.engine.ssh_runner(&id)?;
+    let env = req
+        .env_id
+        .as_deref()
+        .and_then(|eid| state.engine.store.get_environment(eid));
+    let root = effective_deploy_root(env.as_ref(), runner.server());
+    let svc = state
+        .engine
+        .store
+        .get_service(req.workspace_id.as_deref(), &service_id);
+    let res = nativehost::delete_remote_releases(
+        &runner,
+        &root,
+        &service_id,
+        svc.as_ref().map(|s| s.category.as_str()),
+        &req.versions,
+        req.delete_package,
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct PruneReleasesReq {
+    env_id: Option<String>,
+    workspace_id: Option<String>,
+    #[serde(default = "default_all")]
+    service_id: String,
+    #[serde(default = "default_keep_1")]
+    keep: usize,
+    #[serde(default = "default_true_bool")]
+    delete_packages: bool,
+}
+
+fn default_all() -> String {
+    "all".into()
+}
+fn default_keep_1() -> usize {
+    1
+}
+
+async fn prune_server_releases(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<PruneReleasesReq>,
+) -> ApiResult<Json<Value>> {
+    let runner = state.engine.ssh_runner(&id)?;
+    let env = req
+        .env_id
+        .as_deref()
+        .and_then(|eid| state.engine.store.get_environment(eid));
+    let root = effective_deploy_root(env.as_ref(), runner.server());
+    let svc = if req.service_id != "all" {
+        state
+            .engine
+            .store
+            .get_service(req.workspace_id.as_deref(), &req.service_id)
+    } else {
+        None
+    };
+    let res = nativehost::prune_remote_releases(
+        &runner,
+        &root,
+        &req.service_id,
+        svc.as_ref().map(|s| s.category.as_str()),
+        req.keep,
+        req.delete_packages,
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+// ---------- Interactive Emergency SSH PTY WebSocket ----------
+
+#[derive(Deserialize)]
+struct TerminalQuery {
+    cols: Option<u32>,
+    rows: Option<u32>,
+}
+
+async fn server_terminal_ws(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<TerminalQuery>,
+    ws: WebSocketUpgrade,
+) -> ApiResult<Response> {
+    // 先校验服务器存在
+    let _ = state.engine.store.get_server_decrypted(&id)?;
+    let engine = state.engine.clone();
+    let cols = q.cols.unwrap_or(110);
+    let rows = q.rows.unwrap_or(32);
+    Ok(ws.on_upgrade(move |socket| handle_terminal_socket(socket, engine, id, cols, rows)))
+}
+
+#[derive(Deserialize)]
+struct TermClientMsg {
+    #[serde(rename = "type")]
+    msg_type: String,
+    data: Option<String>,
+    cols: Option<u32>,
+    rows: Option<u32>,
+}
+
+async fn handle_terminal_socket(
+    socket: WebSocket,
+    engine: DeployEngine,
+    server_id: String,
+    cols: u32,
+    rows: u32,
+) {
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let runner = match engine.ssh_runner(&server_id) {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = ws_tx
+                .send(Message::Text(format!("\r\n[连接错误] {e}\r\n").into()))
+                .await;
+            return;
+        }
+    };
+    let mut pty = match runner.open_pty(cols, rows).await {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = ws_tx
+                .send(Message::Text(format!("\r\n[SSH PTY 启动失败] {e}\r\n").into()))
+                .await;
+            return;
+        }
+    };
+
+    loop {
+        tokio::select! {
+            msg = ws_rx.next() => {
+                match msg {
+                    Some(Ok(Message::Text(txt))) => {
+                        if let Ok(parsed) = serde_json::from_str::<TermClientMsg>(&txt) {
+                            match parsed.msg_type.as_str() {
+                                "input" => {
+                                    if let Some(d) = parsed.data {
+                                        if pty.channel.data(d.as_bytes()).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                }
+                                "resize" => {
+                                    if let (Some(c), Some(r)) = (parsed.cols, parsed.rows) {
+                                        let _ = pty.channel.window_change(c.max(20), r.max(8), 0, 0).await;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        } else if pty.channel.data(txt.as_bytes()).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Binary(bin))) => {
+                        if pty.channel.data(&bin[..]).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => {
+                        let _ = pty.channel.close().await;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            ch_msg = pty.channel.wait() => {
+                match ch_msg {
+                    Some(russh::ChannelMsg::Data { data }) => {
+                        let text = String::from_utf8_lossy(&data).to_string();
+                        if ws_tx.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(russh::ChannelMsg::ExtendedData { data, .. }) => {
+                        let text = String::from_utf8_lossy(&data).to_string();
+                        if ws_tx.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(russh::ChannelMsg::Eof) | Some(russh::ChannelMsg::Close) | None => {
+                        let _ = ws_tx.send(Message::Text("\r\n[会话已结束]\r\n".into())).await;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+// ---------- Workflows ----------
+
+async fn list_workflows(
+    State(state): State<AppState>,
+    Query(q): Query<WsFilter>,
+) -> Json<Value> {
+    Json(json!({
+        "workflows": state.engine.store.list_workflows(q.workspace_id.as_deref())
+    }))
+}
+
+async fn create_workflow(
+    State(state): State<AppState>,
+    Json(wf): Json<Workflow>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let saved = state.engine.store.save_workflow(wf)?;
+    Ok((StatusCode::CREATED, Json(json!({ "workflow": saved }))))
+}
+
+async fn update_workflow(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(mut wf): Json<Workflow>,
+) -> ApiResult<Json<Value>> {
+    wf.id = id;
+    let saved = state.engine.store.save_workflow(wf)?;
+    Ok(Json(json!({ "workflow": saved })))
+}
+
+async fn delete_workflow(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    state.engine.store.delete_workflow(&id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn workflow_to_yaml(Json(wf): Json<Workflow>) -> ApiResult<Json<Value>> {
+    let yaml = workflow::export_yaml(&wf)?;
+    Ok(Json(json!({ "yaml": yaml })))
+}
+
+#[derive(Deserialize)]
+struct FromYamlReq {
+    workspace_id: String,
+    yaml: String,
+}
+
+async fn workflow_from_yaml(Json(req): Json<FromYamlReq>) -> ApiResult<Json<Value>> {
+    let wf = workflow::parse_yaml(&req.yaml, &req.workspace_id)?;
+    Ok(Json(json!({ "workflow": wf })))
+}
+
+// ---------- Local Packages ----------
+
+#[derive(Deserialize)]
+struct PkgQuery {
+    project_id: Option<String>,
+    workspace_id: Option<String>,
+}
+
+async fn list_local_packages(
+    State(state): State<AppState>,
+    Query(q): Query<PkgQuery>,
+) -> ApiResult<Json<Value>> {
+    let known_ids: Vec<String> = state
+        .engine
+        .store
+        .list_services(q.workspace_id.as_deref())
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    let res = packages::list_packages(
+        &state.engine.store.packages_dir(),
+        q.project_id.as_deref(),
+        &known_ids,
+    )?;
+    Ok(Json(serde_json::to_value(res).unwrap()))
+}
+
+#[derive(Deserialize)]
+struct PkgDeleteReq {
+    filenames: Vec<String>,
+}
+
+async fn delete_local_packages(
+    State(state): State<AppState>,
+    Json(req): Json<PkgDeleteReq>,
+) -> ApiResult<Json<Value>> {
+    let res = packages::delete_packages(&state.engine.store.packages_dir(), &req.filenames)?;
+    Ok(Json(serde_json::to_value(res).unwrap()))
+}
+
+#[derive(Deserialize)]
+struct PkgPruneReq {
+    #[serde(default = "default_keep_2")]
+    keep: usize,
+    project_id: Option<String>,
+    workspace_id: Option<String>,
+}
+
+fn default_keep_2() -> usize {
+    2
+}
+
+async fn prune_local_packages(
+    State(state): State<AppState>,
+    Json(req): Json<PkgPruneReq>,
+) -> ApiResult<Json<Value>> {
+    let known_ids: Vec<String> = state
+        .engine
+        .store
+        .list_services(req.workspace_id.as_deref())
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    let res = packages::prune_packages(
+        &state.engine.store.packages_dir(),
+        req.keep,
+        req.project_id.as_deref(),
+        &known_ids,
+    )?;
+    Ok(Json(serde_json::to_value(res).unwrap()))
+}
+
+// ---------- Deploy Preview & Tasks ----------
+
+async fn deploy_preview(
+    State(state): State<AppState>,
+    Json(opts): Json<DeployOptions>,
+) -> ApiResult<Json<Value>> {
+    let ws = state.engine.store.get_workspace(&opts.workspace_id);
+    let env = opts
+        .env_id
+        .as_deref()
+        .and_then(|id| state.engine.store.get_environment(id));
+    let srv = opts
+        .server_id
+        .as_deref()
+        .and_then(|id| state.engine.store.get_server_sanitized(id));
+    let services = state.engine.store.list_services(Some(&opts.workspace_id));
+    let preview = nativehost::preview_deploy(
+        ws.as_ref(),
+        env.as_ref(),
+        srv.as_ref(),
+        &services,
+        &opts.service_ids,
+        opts.version.as_deref(),
+        opts.package_only,
+    )?;
+    Ok(Json(serde_json::to_value(preview).unwrap()))
+}
+
+async fn launch_deploy_task(
+    State(state): State<AppState>,
+    Json(mut opts): Json<DeployOptions>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let ver = opts
+        .version
+        .as_deref()
+        .filter(|v| !v.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(default_version);
+    opts.version = Some(ver.clone());
+
+    let all_services = state.engine.store.list_services(Some(&opts.workspace_id));
+    let (_, selected) =
+        nativehost::validate_and_select_services(&all_services, &opts.service_ids, Some(&ver))?;
+    let selected_ids: Vec<String> = selected.iter().map(|s| s.id.clone()).collect();
+    opts.service_ids = selected_ids.clone();
+
+    let engine = state.engine.clone();
+    if opts.package_only {
+        let summary = state.engine.tasks.launch(
+            LaunchMeta {
+                title: format!("离线打包 ({} 项) @ {ver}", selected_ids.len()),
+                action: "package".into(),
+                workspace_id: opts.workspace_id.clone(),
+                env_id: opts.env_id.clone().unwrap_or_default(),
+                server_id: "local".into(),
+                server_name: "本机离线包".into(),
+                service_ids: selected_ids,
+                version: ver,
+            },
+            move |handle| async move {
+                let _ = nativehost::package_services_only(
+                    engine.store.clone(),
+                    &opts,
+                    Some(&handle.cancel),
+                    Some(handle.log_callback()),
+                    Some(handle.progress_callback()),
+                )
+                .await?;
+                Ok(())
+            },
+        )?;
+        return Ok((StatusCode::ACCEPTED, Json(json!({ "task": summary }))));
+    }
+
+    let sid = opts
+        .server_id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| CoreError::BadRequest("请先选择目标服务器".into()))?;
+    let srv = state.engine.store.get_server_decrypted(&sid)?;
+    let srv_name = srv.name.clone();
+
+    let summary = state.engine.tasks.launch(
+        LaunchMeta {
+            title: format!("一键发布 ({} 项) -> {srv_name} @ {ver}", selected_ids.len()),
+            action: "deploy".into(),
+            workspace_id: opts.workspace_id.clone(),
+            env_id: opts.env_id.clone().unwrap_or_default(),
+            server_id: sid.clone(),
+            server_name: srv_name,
+            service_ids: selected_ids,
+            version: ver,
+        },
+        move |handle| async move {
+            let runner = engine.ssh_runner(&sid)?;
+            let _ = nativehost::deploy_services(
+                engine.store.clone(),
+                &runner,
+                &opts,
+                Some(&handle.cancel),
+                Some(handle.log_callback()),
+                Some(handle.progress_callback()),
+            )
+            .await?;
+            Ok(())
+        },
+    )?;
+    Ok((StatusCode::ACCEPTED, Json(json!({ "task": summary }))))
+}
+
+#[derive(Deserialize)]
+struct ActionTaskReq {
+    workspace_id: Option<String>,
+    env_id: Option<String>,
+    server_id: String,
+    action: String,
+    #[serde(default = "default_all")]
+    service_id: String,
+    target_release: Option<String>,
+}
+
+async fn launch_action_task(
+    State(state): State<AppState>,
+    Json(req): Json<ActionTaskReq>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let srv = state.engine.store.get_server_decrypted(&req.server_id)?;
+    let env = req
+        .env_id
+        .as_deref()
+        .and_then(|eid| state.engine.store.get_environment(eid));
+    let root = effective_deploy_root(env.as_ref(), &srv);
+    let svc = state
+        .engine
+        .store
+        .get_service(req.workspace_id.as_deref(), &req.service_id);
+    let cat_hint = svc.map(|s| s.category);
+
+    let engine = state.engine.clone();
+    let srv_name = srv.name.clone();
+    let sid = req.server_id.clone();
+    let action = req.action.clone();
+    let service_id = req.service_id.clone();
+    let target_release = req.target_release.clone();
+
+    let summary = state.engine.tasks.launch(
+        LaunchMeta {
+            title: format!("{} {} @ {srv_name}", action.to_uppercase(), service_id),
+            action: action.clone(),
+            workspace_id: req.workspace_id.unwrap_or_default(),
+            env_id: req.env_id.unwrap_or_default(),
+            server_id: sid.clone(),
+            server_name: srv_name,
+            service_ids: vec![service_id.clone()],
+            version: target_release.clone().unwrap_or_default(),
+        },
+        move |handle| async move {
+            let pcb = handle.progress_callback();
+            let lcb = handle.log_callback();
+            pcb(
+                &format!("正在执行 {} {}", action.to_uppercase(), service_id),
+                &service_id,
+                0,
+                1,
+            );
+            let runner = engine.ssh_runner(&sid)?;
+            let out = nativehost::remote_service_action(
+                &runner,
+                &root,
+                &action,
+                &service_id,
+                cat_hint.as_deref(),
+                target_release.as_deref(),
+                200,
+                Some(&handle.cancel),
+                Some(lcb.clone()),
+            )
+            .await?;
+            if !out.is_empty() {
+                for line in out.lines() {
+                    lcb(line);
+                }
+            }
+            pcb(
+                &format!("已完成 {} {}", action.to_uppercase(), service_id),
+                &service_id,
+                1,
+                1,
+            );
+            Ok(())
+        },
+    )?;
+    Ok((StatusCode::ACCEPTED, Json(json!({ "task": summary }))))
+}
+
+#[derive(Deserialize)]
+struct WorkflowRunReq {
+    workflow_id: String,
+    env_id: Option<String>,
+    server_id: Option<String>,
+    version: Option<String>,
+    #[serde(default)]
+    variables: HashMap<String, String>,
+    service_ids: Option<Vec<String>>,
+}
+
+async fn launch_workflow_task(
+    State(state): State<AppState>,
+    Json(req): Json<WorkflowRunReq>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let wf = state
+        .engine
+        .store
+        .get_workflow(&req.workflow_id)
+        .ok_or_else(|| CoreError::NotFound(format!("未找到自定义流程: {}", req.workflow_id)))?;
+    let ws = state.engine.store.get_workspace(&wf.workspace_id);
+    let env = req
+        .env_id
+        .as_deref()
+        .and_then(|eid| state.engine.store.get_environment(eid));
+    let server = match req.server_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(sid) => Some(state.engine.store.get_server_decrypted(sid)?),
+        None => None,
+    };
+
+    let server_id = server
+        .as_ref()
+        .map(|s| s.id.clone())
+        .unwrap_or_else(|| "local".into());
+    let server_name = server
+        .as_ref()
+        .map(|s| s.name.clone())
+        .unwrap_or_else(|| "本地执行".into());
+    let ver = req
+        .version
+        .as_deref()
+        .filter(|v| !v.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(default_version);
+
+    let engine = state.engine.clone();
+    let wf_name = wf.name.clone();
+    let ws_id = wf.workspace_id.clone();
+
+    let summary = state.engine.tasks.launch(
+        LaunchMeta {
+            title: format!("执行流程「{wf_name}」-> {server_name}"),
+            action: "workflow".into(),
+            workspace_id: ws_id,
+            env_id: req.env_id.clone().unwrap_or_default(),
+            server_id,
+            server_name,
+            service_ids: req.service_ids.clone().unwrap_or_default(),
+            version: ver.clone(),
+        },
+        move |handle| async move {
+            let _ = workflow::run_workflow(
+                engine.store.clone(),
+                WorkflowRunParams {
+                    workflow: wf,
+                    workspace: ws,
+                    env,
+                    server,
+                    version: Some(ver),
+                    override_vars: req.variables,
+                    service_ids_override: req.service_ids,
+                },
+                Some(&handle.cancel),
+                Some(handle.log_callback()),
+                Some(handle.progress_callback()),
+            )
+            .await?;
+            Ok(())
+        },
+    )?;
+    Ok((StatusCode::ACCEPTED, Json(json!({ "task": summary }))))
+}
+
+async fn list_tasks(
+    State(state): State<AppState>,
+    Query(q): Query<WsFilter>,
+) -> Json<Value> {
+    let tasks = state.engine.tasks.list_recent(40);
+    let history = state
+        .engine
+        .store
+        .list_history(50, q.workspace_id.as_deref());
+    Json(json!({
+        "tasks": tasks,
+        "history": history
+    }))
+}
+
+async fn get_task(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let (summary, logs) = state.engine.tasks.get_snapshot(&id)?;
+    Ok(Json(json!({ "task": summary, "logs": logs })))
+}
+
+async fn cancel_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let summary = state.engine.tasks.cancel_task(&id)?;
+    Ok(Json(json!({ "task": summary })))
+}
+
+async fn stream_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+    let (summary, snapshot, mut rx) = state.engine.tasks.subscribe(&id)?;
+
+    let stream = async_stream::stream! {
+        let prog_json = serde_json::to_string(&json!({ "task": summary })).unwrap_or_default();
+        yield Ok(Event::default().event("progress").data(prog_json));
+
+        for line in snapshot {
+            let data = serde_json::to_string(&json!({ "line": line })).unwrap_or_default();
+            yield Ok(Event::default().event("log").data(data));
+        }
+
+        if summary.status != "running" {
+            let done = serde_json::to_string(&json!({
+                "status": summary.status,
+                "error": summary.error,
+                "task": summary
+            })).unwrap_or_default();
+            yield Ok(Event::default().event("done").data(done));
+            return;
+        }
+
+        loop {
+            match rx.recv().await {
+                Ok(TaskEvent::Progress { task }) => {
+                    let data = serde_json::to_string(&json!({ "task": task })).unwrap_or_default();
+                    yield Ok(Event::default().event("progress").data(data));
+                }
+                Ok(TaskEvent::Log { line }) => {
+                    let data = serde_json::to_string(&json!({ "line": line })).unwrap_or_default();
+                    yield Ok(Event::default().event("log").data(data));
+                }
+                Ok(TaskEvent::Done { status, error, task }) => {
+                    let data = serde_json::to_string(&json!({
+                        "status": status,
+                        "error": error,
+                        "task": task
+                    })).unwrap_or_default();
+                    yield Ok(Event::default().event("done").data(data));
+                    break;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    };
+
+    let _ = HeaderValue::from_static("no-cache");
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
+}

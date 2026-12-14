@@ -1,0 +1,148 @@
+[
+  {
+    "id": "tpl-native-host-deploy",
+    "name": "宿主机原生发布流程（pkctl 原子切换）",
+    "description": "适用于 Java / Quarkus / 前端静态资源的宿主机原生构建、打包、上传与原子软链切换发布",
+    "steps": [
+      {
+        "id": "step-preflight",
+        "name": "远端环境快速检查",
+        "type": "ssh_exec",
+        "enabled": true,
+        "timeout_sec": 30,
+        "config": {
+          "use_sudo": false,
+          "script": "echo \"Host: $(hostname) | Disk: $(df -h {{env.deploy_root}} 2>/dev/null | awk 'NR==2{print $4\"/\"$2}' || df -h / | awk 'NR==2{print $4\"/\"$2}')\""
+        }
+      },
+      {
+        "id": "step-native-deploy",
+        "name": "构建打包并原子发布所选服务",
+        "type": "native_host_deploy",
+        "enabled": true,
+        "timeout_sec": 1800,
+        "config": {
+          "service_ids": [],
+          "skip_build": false,
+          "sync_config": true,
+          "update_nginx": true,
+          "allow_placeholder": false
+        }
+      },
+      {
+        "id": "step-health",
+        "name": "网关健康检查",
+        "type": "http_health_check",
+        "enabled": true,
+        "timeout_sec": 45,
+        "config": {
+          "url": "http://{{server.host}}:{{env.gateway_port}}/health",
+          "expect_status": 200,
+          "retries": 5,
+          "interval_sec": 3
+        }
+      }
+    ]
+  },
+  {
+    "id": "tpl-generic-ssh-release",
+    "name": "通用自定义 SSH 构建部署流程",
+    "description": "任意语言项目通用模板：本地构建 -> 打归档包 -> SFTP 上传 -> 远端脚本切换 -> 接口探活",
+    "steps": [
+      {
+        "id": "step-build",
+        "name": "本地编译构建",
+        "type": "local_shell",
+        "enabled": true,
+        "timeout_sec": 600,
+        "config": {
+          "cwd": "{{workspace.repo_root}}",
+          "command": "echo \"请替换为实际构建命令，例如: mvn package -DskipTests 或 pnpm build\""
+        }
+      },
+      {
+        "id": "step-archive",
+        "name": "打包制品并计算 SHA-256",
+        "type": "archive_package",
+        "enabled": true,
+        "timeout_sec": 180,
+        "config": {
+          "source_path": "{{workspace.repo_root}}/dist",
+          "package_name": "app-{{vars.version}}"
+        }
+      },
+      {
+        "id": "step-upload",
+        "name": "SFTP 上传制品包",
+        "type": "sftp_upload",
+        "enabled": true,
+        "timeout_sec": 300,
+        "config": {
+          "local_path": "{{steps.step-archive.archive_path}}",
+          "remote_path": "{{env.deploy_root}}/packages/app-{{vars.version}}.tar.gz"
+        }
+      },
+      {
+        "id": "step-remote-switch",
+        "name": "远端解压与原子切换",
+        "type": "ssh_exec",
+        "enabled": true,
+        "timeout_sec": 120,
+        "config": {
+          "use_sudo": true,
+          "script": "mkdir -p {{env.deploy_root}}/releases/{{vars.version}}\ntar -xzf {{env.deploy_root}}/packages/app-{{vars.version}}.tar.gz -C {{env.deploy_root}}/releases/{{vars.version}}\nln -sfn {{env.deploy_root}}/releases/{{vars.version}} {{env.deploy_root}}/current\necho \"Switched to {{vars.version}}\""
+        }
+      }
+    ]
+  },
+  {
+    "id": "tpl-docker-compose",
+    "name": "Docker Compose 滚动更新流程",
+    "description": "通过 SSH 拉取最新镜像并无感重建 Docker Compose 服务，随后执行健康检查",
+    "steps": [
+      {
+        "id": "step-pull-up",
+        "name": "拉取镜像并重启容器",
+        "type": "ssh_exec",
+        "enabled": true,
+        "timeout_sec": 600,
+        "config": {
+          "use_sudo": false,
+          "script": "cd {{env.deploy_root}}\ndocker compose pull\ndocker compose up -d --remove-orphans\ndocker compose ps"
+        }
+      },
+      {
+        "id": "step-probe",
+        "name": "HTTP 探活校验",
+        "type": "http_health_check",
+        "enabled": true,
+        "timeout_sec": 60,
+        "config": {
+          "url": "http://{{server.host}}:{{env.gateway_port}}/health",
+          "expect_status": 200,
+          "retries": 10,
+          "interval_sec": 3
+        }
+      }
+    ]
+  },
+  {
+    "id": "tpl-offline-package",
+    "name": "纯离线交付包打包流程",
+    "description": "面向无外网物理隔离现场，仅本地构建并生成带 SHA-256 校验的离线归档包",
+    "steps": [
+      {
+        "id": "step-offline-pack",
+        "name": "本地批量生成离线发布包",
+        "type": "native_host_deploy",
+        "enabled": true,
+        "timeout_sec": 1800,
+        "config": {
+          "service_ids": [],
+          "package_only": true,
+          "skip_build": false
+        }
+      }
+    ]
+  }
+]

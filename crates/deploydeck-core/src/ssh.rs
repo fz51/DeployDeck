@@ -1,0 +1,495 @@
+use russh::client::{self, Handle};
+use russh::keys::{load_secret_key, PrivateKeyWithHashAlg};
+use russh::{Channel, ChannelMsg};
+use russh_sftp::client::SftpSession;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
+
+use crate::error::{CoreError, CoreResult};
+use crate::models::Server;
+use crate::store::{expand_home, Store};
+
+pub type LogCallback = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// 对单参数执行 POSIX 单引号安全转义
+pub fn shell_quote(s: &str) -> String {
+    if s.is_empty() {
+        return "''".to_string();
+    }
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+struct ClientHandler;
+
+impl client::Handler for ClientHandler {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        _server_public_key: &russh::keys::ssh_key::PublicKey,
+    ) -> Result<bool, Self::Error> {
+        Ok(true)
+    }
+}
+
+pub struct SshRunner {
+    server: Server,
+    timeout_sec: u64,
+    store: Arc<Store>,
+}
+
+pub struct ExecOutput {
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+pub struct PtyHandle {
+    pub channel: Channel<client::Msg>,
+    _handle: Handle<ClientHandler>,
+    _jump_handles: Vec<Handle<ClientHandler>>,
+}
+
+impl SshRunner {
+    pub fn new(server: Server, timeout_sec: u64, store: Arc<Store>) -> Self {
+        Self {
+            server,
+            timeout_sec: timeout_sec.max(5),
+            store,
+        }
+    }
+
+    pub fn server(&self) -> &Server {
+        &self.server
+    }
+
+    async fn connect(&self) -> CoreResult<(Handle<ClientHandler>, Vec<Handle<ClientHandler>>)> {
+        self.connect_server(&self.server, 0).await
+    }
+
+    fn connect_server<'a>(
+        &'a self,
+        srv: &'a Server,
+        depth: u8,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = CoreResult<(Handle<ClientHandler>, Vec<Handle<ClientHandler>>)>,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            if depth > 3 {
+                return Err(CoreError::Ssh("跳板机嵌套层级超过上限（最多 3 层）".into()));
+            }
+            let port = if srv.port == 0 { 22 } else { srv.port };
+            let mut config = client::Config::default();
+            config.keepalive_interval = Some(Duration::from_secs(20));
+            config.inactivity_timeout = Some(Duration::from_secs(300));
+            let config = Arc::new(config);
+
+            let dur = Duration::from_secs(self.timeout_sec);
+            let mut jump_handles = Vec::new();
+
+            let mut handle = if let Some(jump_id) =
+                srv.jump_host_id.as_deref().filter(|s| !s.trim().is_empty())
+            {
+                let jump_srv = self.store.get_server_decrypted(jump_id)?;
+                let (jump_handle, mut nested) = self.connect_server(&jump_srv, depth + 1).await?;
+                let tcp_chan = timeout(
+                    dur,
+                    jump_handle.channel_open_direct_tcpip(&srv.host, port as u32, "127.0.0.1", 0),
+                )
+                .await
+                .map_err(|_| CoreError::Ssh(format!("跳板机隧道连接超时 ({}:{})", srv.host, port)))?
+                .map_err(|e| CoreError::Ssh(format!("跳板机隧道打开失败: {e}")))?;
+
+                let h = timeout(
+                    dur,
+                    client::connect_stream(config, tcp_chan.into_stream(), ClientHandler),
+                )
+                .await
+                .map_err(|_| CoreError::Ssh(format!("经跳板机 SSH 握手超时 ({}:{})", srv.host, port)))?
+                .map_err(|e| CoreError::Ssh(format!("经跳板机 SSH 握手失败: {e}")))?;
+
+                jump_handles.push(jump_handle);
+                jump_handles.append(&mut nested);
+                h
+            } else {
+                timeout(
+                    dur,
+                    client::connect(config, (srv.host.as_str(), port), ClientHandler),
+                )
+                .await
+                .map_err(|_| CoreError::Ssh(format!("SSH 连接超时 ({}:{})", srv.host, port)))?
+                .map_err(|e| CoreError::Ssh(format!("SSH 连接失败 ({}:{}): {e}", srv.host, port)))?
+            };
+
+            authenticate(&mut handle, srv).await?;
+            Ok((handle, jump_handles))
+        })
+    }
+
+    /// 在目标主机通过 bash 执行脚本，实时流式回传 stdout / stderr，支持取消
+    pub async fn run_script(
+        &self,
+        script: &str,
+        use_sudo: bool,
+        cancel: Option<&CancellationToken>,
+        log_cb: Option<LogCallback>,
+    ) -> CoreResult<ExecOutput> {
+        let (handle, _jumps) = self.connect().await?;
+        let mut channel = handle
+            .channel_open_session()
+            .await
+            .map_err(|e| CoreError::Ssh(format!("打开 SSH 会话失败: {e}")))?;
+
+        let need_sudo = use_sudo && self.server.use_sudo && self.server.user != "root";
+        let (cmd, payload) = if need_sudo {
+            if let Some(pw) = self.server.password.as_deref().filter(|p| !p.is_empty()) {
+                ("sudo -S -p '' bash -s", format!("{pw}\n{script}\n"))
+            } else {
+                ("sudo -n bash -s", format!("{script}\n"))
+            }
+        } else {
+            ("bash -s", format!("{script}\n"))
+        };
+
+        channel
+            .exec(true, cmd)
+            .await
+            .map_err(|e| CoreError::Ssh(format!("启动远端脚本失败: {e}")))?;
+        channel
+            .data(payload.as_bytes())
+            .await
+            .map_err(|e| CoreError::Ssh(format!("写入远端脚本内容失败: {e}")))?;
+        let _ = channel.eof().await;
+
+        let mut stdout = String::new();
+        let mut stderr = String::new();
+        let mut out_line_buf = String::new();
+        let mut err_line_buf = String::new();
+        let mut exit_code: i32 = 0;
+
+        loop {
+            let next_msg = if let Some(tok) = cancel {
+                tokio::select! {
+                    _ = tok.cancelled() => {
+                        let _ = channel.close().await;
+                        return Err(CoreError::Ssh("任务已被用户取消".into()));
+                    }
+                    msg = channel.wait() => msg
+                }
+            } else {
+                channel.wait().await
+            };
+
+            let Some(msg) = next_msg else {
+                break;
+            };
+            match msg {
+                ChannelMsg::Data { data } => {
+                    let chunk = String::from_utf8_lossy(&data);
+                    stdout.push_str(&chunk);
+                    flush_lines(&chunk, &mut out_line_buf, &log_cb);
+                }
+                ChannelMsg::ExtendedData { data, .. } => {
+                    let chunk = String::from_utf8_lossy(&data);
+                    stderr.push_str(&chunk);
+                    flush_lines(&chunk, &mut err_line_buf, &log_cb);
+                }
+                ChannelMsg::ExitStatus { exit_status } => {
+                    exit_code = exit_status as i32;
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(cb) = &log_cb {
+            if !out_line_buf.trim().is_empty() {
+                cb(out_line_buf.trim_end());
+            }
+            if !err_line_buf.trim().is_empty() {
+                cb(err_line_buf.trim_end());
+            }
+        }
+
+        let _ = handle
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+
+        Ok(ExecOutput {
+            exit_code,
+            stdout,
+            stderr,
+        })
+    }
+
+    /// 通过原生 SFTP 上传本地文件到远端指定路径（非 root 自动经 /tmp 中转提权落盘）
+    pub async fn upload_file(
+        &self,
+        local_path: &Path,
+        remote_path: &str,
+        mode: u32,
+        cancel: Option<&CancellationToken>,
+        log_cb: Option<LogCallback>,
+    ) -> CoreResult<()> {
+        let meta = tokio::fs::metadata(local_path).await.map_err(|e| {
+            CoreError::BadRequest(format!("无法读取本地文件 ({}): {e}", local_path.display()))
+        })?;
+        let size_mb = meta.len() as f64 / (1024.0 * 1024.0);
+        if let Some(cb) = &log_cb {
+            cb(&format!(
+                "[SFTP] 上传 {} ({:.2} MB) -> {}",
+                local_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("file"),
+                size_mb,
+                remote_path
+            ));
+        }
+
+        let need_sudo = self.server.use_sudo && self.server.user != "root";
+        let remote_dir = remote_path
+            .rsplit_once('/')
+            .map(|(d, _)| if d.is_empty() { "/" } else { d })
+            .unwrap_or("/");
+        let remote_base = remote_path
+            .rsplit_once('/')
+            .map(|(_, b)| b)
+            .unwrap_or(remote_path);
+
+        if !need_sudo {
+            let mkdir_out = self
+                .run_script(&format!("mkdir -p {}", shell_quote(remote_dir)), false, cancel, None)
+                .await?;
+            if mkdir_out.exit_code != 0 {
+                return Err(CoreError::Ssh(format!(
+                    "创建远端目录失败 ({remote_dir}): {}",
+                    mkdir_out.stderr.trim()
+                )));
+            }
+        }
+
+        let staging_path = if need_sudo {
+            format!(
+                "/tmp/deploydeck_up_{}_{}",
+                chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
+                remote_base
+            )
+        } else {
+            remote_path.to_string()
+        };
+
+        let (handle, _jumps) = self.connect().await?;
+        let chan = handle
+            .channel_open_session()
+            .await
+            .map_err(|e| CoreError::Ssh(format!("打开 SFTP 通道失败: {e}")))?;
+        chan.request_subsystem(true, "sftp")
+            .await
+            .map_err(|e| CoreError::Ssh(format!("请求 SFTP 子系统失败: {e}")))?;
+        let sftp = SftpSession::new(chan.into_stream())
+            .await
+            .map_err(|e| CoreError::Ssh(format!("初始化 SFTP 会话失败: {e}")))?;
+
+        let mut src = tokio::fs::File::open(local_path).await?;
+        let mut dst = sftp
+            .create(&staging_path)
+            .await
+            .map_err(|e| CoreError::Ssh(format!("创建远端 SFTP 文件失败 ({staging_path}): {e}")))?;
+
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            if let Some(tok) = cancel {
+                if tok.is_cancelled() {
+                    return Err(CoreError::Ssh("上传已取消".into()));
+                }
+            }
+            let n = src.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            dst.write_all(&buf[..n])
+                .await
+                .map_err(|e| CoreError::Ssh(format!("SFTP 写入失败: {e}")))?;
+        }
+        dst.flush()
+            .await
+            .map_err(|e| CoreError::Ssh(format!("SFTP flush 失败: {e}")))?;
+        let _ = dst.shutdown().await;
+        let _ = sftp.close().await;
+        let _ = handle
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+
+        let perm = if mode == 0 { 0o644 } else { mode };
+        if need_sudo {
+            let mv_script = format!(
+                "mkdir -p {} && mv -f {} {} && chmod {:04o} {}",
+                shell_quote(remote_dir),
+                shell_quote(&staging_path),
+                shell_quote(remote_path),
+                perm,
+                shell_quote(remote_path)
+            );
+            let out = self.run_script(&mv_script, true, cancel, None).await?;
+            if out.exit_code != 0 {
+                return Err(CoreError::Ssh(format!(
+                    "远端提权落盘失败: {} {}",
+                    out.stderr.trim(),
+                    out.stdout.trim()
+                )));
+            }
+        } else {
+            let _ = self
+                .run_script(
+                    &format!("chmod {:04o} {}", perm, shell_quote(remote_path)),
+                    false,
+                    cancel,
+                    None,
+                )
+                .await;
+        }
+        Ok(())
+    }
+
+    /// 上传文本内容到远端文件（overwrite=false 时保留远端已有文件）
+    pub async fn upload_text(
+        &self,
+        content: &str,
+        remote_path: &str,
+        mode: u32,
+        overwrite: bool,
+        cancel: Option<&CancellationToken>,
+    ) -> CoreResult<()> {
+        if !overwrite {
+            let check = self
+                .run_script(&format!("test -f {}", shell_quote(remote_path)), true, cancel, None)
+                .await?;
+            if check.exit_code == 0 {
+                return Ok(());
+            }
+        }
+        let tmp_path = std::env::temp_dir().join(format!(
+            "deploydeck_txt_{}.tmp",
+            uuid::Uuid::new_v4().simple()
+        ));
+        tokio::fs::write(&tmp_path, content.as_bytes()).await?;
+        let res = self
+            .upload_file(&tmp_path, remote_path, mode, cancel, None)
+            .await;
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        res
+    }
+
+    /// 打开交互式应急 SSH PTY 会话
+    pub async fn open_pty(&self, cols: u32, rows: u32) -> CoreResult<PtyHandle> {
+        let (handle, jumps) = self.connect().await?;
+        let channel = handle
+            .channel_open_session()
+            .await
+            .map_err(|e| CoreError::Ssh(format!("打开 PTY 通道失败: {e}")))?;
+        channel
+            .request_pty(
+                true,
+                "xterm-256color",
+                cols.max(40),
+                rows.max(12),
+                0,
+                0,
+                &[],
+            )
+            .await
+            .map_err(|e| CoreError::Ssh(format!("请求 PTY 失败: {e}")))?;
+        channel
+            .request_shell(true)
+            .await
+            .map_err(|e| CoreError::Ssh(format!("启动远端 Shell 失败: {e}")))?;
+
+        Ok(PtyHandle {
+            channel,
+            _handle: handle,
+            _jump_handles: jumps,
+        })
+    }
+}
+
+async fn authenticate(handle: &mut Handle<ClientHandler>, srv: &Server) -> CoreResult<()> {
+    let mut last_err = String::new();
+
+    // 1. 尝试私钥认证
+    if srv.auth_type == "key" || !srv.key_path.trim().is_empty() {
+        let candidate_path = if !srv.key_path.trim().is_empty() {
+            Some(expand_home(&srv.key_path))
+        } else {
+            ["~/.ssh/id_ed25519", "~/.ssh/id_rsa"]
+                .iter()
+                .map(|p| expand_home(p))
+                .find(|p| p.is_file())
+        };
+
+        if let Some(kp) = candidate_path {
+            match load_secret_key(&kp, srv.key_passphrase.as_deref()) {
+                Ok(secret_key) => {
+                    let hash_alg = handle
+                        .best_supported_rsa_hash()
+                        .await
+                        .ok()
+                        .flatten()
+                        .flatten();
+                    let auth = handle
+                        .authenticate_publickey(
+                            &srv.user,
+                            PrivateKeyWithHashAlg::new(Arc::new(secret_key), hash_alg),
+                        )
+                        .await
+                        .map_err(|e| CoreError::Ssh(format!("公钥认证失败: {e}")))?;
+                    if auth.success() {
+                        return Ok(());
+                    }
+                    last_err = format!("服务器拒绝私钥 ({})", kp.display());
+                }
+                Err(e) => {
+                    last_err = format!("读取或解析私钥失败 ({}): {e}", kp.display());
+                }
+            }
+        }
+    }
+
+    // 2. 尝试密码认证
+    if let Some(pw) = srv.password.as_deref().filter(|p| !p.is_empty()) {
+        let auth = handle
+            .authenticate_password(&srv.user, pw)
+            .await
+            .map_err(|e| CoreError::Ssh(format!("密码认证失败: {e}")))?;
+        if auth.success() {
+            return Ok(());
+        }
+        last_err = "密码认证被服务器拒绝".into();
+    }
+
+    if last_err.is_empty() {
+        last_err = "未提供有效的 SSH 私钥或密码".into();
+    }
+    Err(CoreError::Ssh(format!(
+        "认证失败 ({}@{}): {last_err}",
+        srv.user, srv.host
+    )))
+}
+
+fn flush_lines(chunk: &str, buf: &mut String, cb: &Option<LogCallback>) {
+    let Some(cb) = cb else { return };
+    buf.push_str(chunk);
+    while let Some(pos) = buf.find('\n') {
+        let line = buf[..pos].trim_end_matches('\r').to_string();
+        buf.drain(..=pos);
+        cb(&line);
+    }
+}

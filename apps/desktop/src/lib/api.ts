@@ -1,0 +1,507 @@
+import { invoke } from "@tauri-apps/api/core";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { check as checkTauriUpdate } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
+import type {
+  AppSettings,
+  DeployPreview,
+  EngineConnectionInfo,
+  Environment,
+  HistoryEntry,
+  LocalPackagesList,
+  PairingInfo,
+  RemoteReleasesResponse,
+  RemoteStatusResponse,
+  Server,
+  ServerCheckResult,
+  ServerMetrics,
+  Service,
+  TaskSummary,
+  Workflow,
+  Workspace,
+} from "./types";
+
+let engineInfo: EngineConnectionInfo | null = null;
+
+export function isTauriEnv(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export async function initEngineConnection(): Promise<EngineConnectionInfo> {
+  if (engineInfo) return engineInfo;
+  if (isTauriEnv()) {
+    engineInfo = await invoke<EngineConnectionInfo>("get_engine_info");
+    return engineInfo;
+  }
+  // 浏览器独立调试回退
+  const fallbackBase =
+    (import.meta as any).env?.VITE_API_BASE || "http://127.0.0.1:19820";
+  const fallbackToken = (import.meta as any).env?.VITE_API_TOKEN || "";
+  engineInfo = {
+    base_url: fallbackBase,
+    ws_url: fallbackBase.replace(/^http/, "ws"),
+    token: fallbackToken,
+    app_version: "0.1.0-web",
+    platform: "browser",
+    bound_addr: fallbackBase,
+    remote_enabled: true,
+    data_dir: "~/.deploydeck",
+  };
+  return engineInfo;
+}
+
+export function getCachedEngineInfo(): EngineConnectionInfo | null {
+  return engineInfo;
+}
+
+export async function reloadEmbeddedServer(): Promise<EngineConnectionInfo> {
+  if (!isTauriEnv()) {
+    return initEngineConnection();
+  }
+  engineInfo = await invoke<EngineConnectionInfo>("reload_embedded_server");
+  return engineInfo;
+}
+
+export async function openExternalTerminal(params: {
+  host: string;
+  port: number;
+  user: string;
+  key_path?: string;
+  terminal_pref?: string;
+  custom_cmd?: string;
+}): Promise<void> {
+  if (!isTauriEnv()) {
+    throw new Error("仅桌面端支持直接唤起本机外部终端");
+  }
+  await invoke("open_external_terminal", {
+    host: params.host,
+    port: params.port,
+    user: params.user,
+    keyPath: params.key_path || null,
+    terminalPref: params.terminal_pref || "auto",
+    customCmd: params.custom_cmd || null,
+  });
+}
+
+export async function revealPathInOs(path: string): Promise<void> {
+  if (!isTauriEnv()) return;
+  await invoke("reveal_path_in_os", { path });
+}
+
+export async function pickDirectory(title = "选择目录"): Promise<string | null> {
+  if (!isTauriEnv()) return null;
+  const res = await openDialog({ directory: true, multiple: false, title });
+  return typeof res === "string" ? res : null;
+}
+
+export async function pickFile(title = "选择文件"): Promise<string | null> {
+  if (!isTauriEnv()) return null;
+  const res = await openDialog({ directory: false, multiple: false, title });
+  return typeof res === "string" ? res : null;
+}
+
+export interface UpdateCheckStatus {
+  available: boolean;
+  currentVersion: string;
+  version?: string;
+  body?: string;
+  date?: string;
+  install?: (onProgress: (downloaded: number, total?: number) => void) => Promise<void>;
+}
+
+export async function checkDesktopUpdate(): Promise<UpdateCheckStatus> {
+  const info = await initEngineConnection();
+  if (!isTauriEnv()) {
+    return { available: false, currentVersion: info.app_version };
+  }
+  const update = await checkTauriUpdate();
+  if (!update) {
+    return { available: false, currentVersion: info.app_version };
+  }
+  return {
+    available: true,
+    currentVersion: update.currentVersion,
+    version: update.version,
+    body: update.body ?? "",
+    date: update.date ?? "",
+    install: async (onProgress) => {
+      let downloaded = 0;
+      let total: number | undefined;
+      await update.downloadAndInstall((event) => {
+        if (event.event === "Started") {
+          total = event.data.contentLength;
+          onProgress(0, total);
+        } else if (event.event === "Progress") {
+          downloaded += event.data.chunkLength;
+          onProgress(downloaded, total);
+        } else if (event.event === "Finished") {
+          onProgress(total ?? downloaded, total);
+        }
+      });
+      await relaunch();
+    },
+  };
+}
+
+async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const info = await initEngineConnection();
+  const headers: Record<string, string> = {
+    ...(init?.headers as Record<string, string> | undefined),
+  };
+  if (info.token) {
+    headers["Authorization"] = `Bearer ${info.token}`;
+  }
+  if (init?.body && !headers["Content-Type"]) {
+    headers["Content-Type"] = "application/json";
+  }
+  const res = await fetch(`${info.base_url}${path}`, {
+    ...init,
+    headers,
+  });
+  const text = await res.text();
+  let data: any = {};
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { error: text };
+    }
+  }
+  if (!res.ok) {
+    const err = new Error(data?.error || `HTTP ${res.status}`) as Error & {
+      status?: number;
+      code?: string;
+      running_task?: TaskSummary;
+    };
+    err.status = res.status;
+    err.code = data?.code;
+    err.running_task = data?.running_task;
+    throw err;
+  }
+  return data as T;
+}
+
+export function buildTerminalWsUrl(serverId: string, cols: number, rows: number): string {
+  const info = getCachedEngineInfo();
+  if (!info) return "";
+  const q = new URLSearchParams({
+    cols: String(cols),
+    rows: String(rows),
+    token: info.token,
+  });
+  return `${info.ws_url}/api/v1/servers/${encodeURIComponent(serverId)}/terminal?${q.toString()}`;
+}
+
+export function subscribeTaskStream(
+  taskId: string,
+  handlers: {
+    onProgress?: (task: TaskSummary) => void;
+    onLog?: (line: string) => void;
+    onDone?: (payload: { status: string; error?: string | null; task: TaskSummary }) => void;
+    onError?: () => void;
+  }
+): () => void {
+  const info = getCachedEngineInfo();
+  if (!info) return () => {};
+  const url = `${info.base_url}/api/v1/tasks/${encodeURIComponent(taskId)}/stream?token=${encodeURIComponent(info.token)}`;
+  const es = new EventSource(url);
+  es.addEventListener("progress", (e) => {
+    try {
+      const d = JSON.parse((e as MessageEvent).data);
+      if (d.task) handlers.onProgress?.(d.task);
+    } catch {}
+  });
+  es.addEventListener("log", (e) => {
+    try {
+      const d = JSON.parse((e as MessageEvent).data);
+      if (typeof d.line === "string") handlers.onLog?.(d.line);
+    } catch {}
+  });
+  es.addEventListener("done", (e) => {
+    try {
+      const d = JSON.parse((e as MessageEvent).data);
+      handlers.onDone?.(d);
+    } catch {}
+    es.close();
+  });
+  es.onerror = () => {
+    handlers.onError?.();
+    es.close();
+  };
+  return () => es.close();
+}
+
+export const api = {
+  // Settings & Pairing
+  getSettings: () => req<AppSettings>("/api/v1/settings"),
+  updateSettings: (body: AppSettings) =>
+    req<AppSettings>("/api/v1/settings", { method: "PUT", body: JSON.stringify(body) }),
+  rotateToken: () => req<{ token: string }>("/api/v1/settings/rotate-token", { method: "POST" }),
+  getPairingInfo: () => req<PairingInfo>("/api/v1/mobile/pairing-info"),
+  exportBackup: (includeSecrets = false) =>
+    req<any>(`/api/v1/backup/export?include_secrets=${includeSecrets ? "true" : "false"}`),
+  importBackup: (bundle: any) =>
+    req<{ ok: boolean }>("/api/v1/backup/import", { method: "POST", body: JSON.stringify(bundle) }),
+
+  // Workspaces
+  listWorkspaces: () => req<{ workspaces: Workspace[] }>("/api/v1/workspaces"),
+  createWorkspace: (body: Partial<Workspace>) =>
+    req<{ workspace: Workspace }>("/api/v1/workspaces", { method: "POST", body: JSON.stringify(body) }),
+  updateWorkspace: (id: string, body: Partial<Workspace>) =>
+    req<{ workspace: Workspace }>(`/api/v1/workspaces/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  deleteWorkspace: (id: string) =>
+    req<{ ok: boolean }>(`/api/v1/workspaces/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  importProKeeperPreset: (repo_root: string, name?: string) =>
+    req<{
+      workspace: Workspace;
+      environments: Environment[];
+      services: Service[];
+      workflows: Workflow[];
+    }>("/api/v1/workspaces/import-prokeeper", {
+      method: "POST",
+      body: JSON.stringify({ repo_root, name }),
+    }),
+  listWorkflowTemplates: () => req<{ templates: Workflow[] }>("/api/v1/presets/workflows"),
+
+  // Environments
+  listEnvironments: (workspaceId?: string) =>
+    req<{ environments: Environment[] }>(
+      `/api/v1/environments${workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ""}`
+    ),
+  createEnvironment: (body: Partial<Environment>) =>
+    req<{ environment: Environment }>("/api/v1/environments", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateEnvironment: (id: string, body: Partial<Environment>) =>
+    req<{ environment: Environment }>(`/api/v1/environments/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  deleteEnvironment: (id: string) =>
+    req<{ ok: boolean }>(`/api/v1/environments/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  // Services
+  listServices: (workspaceId?: string) =>
+    req<{ services: Service[] }>(
+      `/api/v1/services${workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ""}`
+    ),
+  saveService: (svc: Partial<Service>, isEdit: boolean) =>
+    isEdit && svc.id
+      ? req<{ service: Service }>(`/api/v1/services/${encodeURIComponent(svc.id)}`, {
+          method: "PUT",
+          body: JSON.stringify(svc),
+        })
+      : req<{ service: Service }>("/api/v1/services", {
+          method: "POST",
+          body: JSON.stringify(svc),
+        }),
+  deleteService: (workspaceId: string, id: string) =>
+    req<{ ok: boolean }>(
+      `/api/v1/services/${encodeURIComponent(id)}?workspace_id=${encodeURIComponent(workspaceId)}`,
+      { method: "DELETE" }
+    ),
+  getMicroApps: (workspaceId: string, envId?: string, serverId?: string) => {
+    const q = new URLSearchParams({ workspace_id: workspaceId });
+    if (envId) q.set("env_id", envId);
+    if (serverId) q.set("server_id", serverId);
+    return req<any>(`/api/v1/microapps?${q.toString()}`);
+  },
+
+  // Servers
+  listServers: () => req<{ servers: Server[] }>("/api/v1/servers"),
+  saveServer: (srv: Partial<Server>, isEdit: boolean) =>
+    isEdit && srv.id
+      ? req<{ server: Server }>(`/api/v1/servers/${encodeURIComponent(srv.id)}`, {
+          method: "PUT",
+          body: JSON.stringify(srv),
+        })
+      : req<{ server: Server }>("/api/v1/servers", {
+          method: "POST",
+          body: JSON.stringify(srv),
+        }),
+  deleteServer: (id: string) =>
+    req<{ ok: boolean }>(`/api/v1/servers/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  checkServer: (id: string, envId?: string) =>
+    req<ServerCheckResult>(
+      `/api/v1/servers/${encodeURIComponent(id)}/check${envId ? `?env_id=${encodeURIComponent(envId)}` : ""}`,
+      { method: "POST" }
+    ),
+  getServerMetrics: (id: string, envId?: string) =>
+    req<ServerMetrics>(
+      `/api/v1/servers/${encodeURIComponent(id)}/metrics${envId ? `?env_id=${encodeURIComponent(envId)}` : ""}`
+    ),
+  initServer: (id: string, workspaceId?: string, envId?: string) => {
+    const q = new URLSearchParams();
+    if (workspaceId) q.set("workspace_id", workspaceId);
+    if (envId) q.set("env_id", envId);
+    return req<{ task: TaskSummary }>(
+      `/api/v1/servers/${encodeURIComponent(id)}/init?${q.toString()}`,
+      { method: "POST" }
+    );
+  },
+  getServerStatus: (id: string, envId?: string) =>
+    req<RemoteStatusResponse>(
+      `/api/v1/servers/${encodeURIComponent(id)}/status${envId ? `?env_id=${encodeURIComponent(envId)}` : ""}`
+    ),
+  getServiceLogs: (serverId: string, serviceId: string, lines = 200, envId?: string) => {
+    const q = new URLSearchParams({ lines: String(lines) });
+    if (envId) q.set("env_id", envId);
+    return req<{ logs: string }>(
+      `/api/v1/servers/${encodeURIComponent(serverId)}/logs/${encodeURIComponent(serviceId)}?${q.toString()}`
+    );
+  },
+  readRemoteConfig: (serverId: string, serviceId: string, envId?: string) =>
+    req<{ application_properties: string; service_env: string }>(
+      `/api/v1/servers/${encodeURIComponent(serverId)}/config/${encodeURIComponent(serviceId)}${envId ? `?env_id=${encodeURIComponent(envId)}` : ""}`
+    ),
+  saveRemoteConfig: (
+    serverId: string,
+    serviceId: string,
+    body: {
+      env_id?: string;
+      workspace_id?: string;
+      application_properties?: string;
+      service_env?: string;
+      restart_after?: boolean;
+    }
+  ) =>
+    req<any>(
+      `/api/v1/servers/${encodeURIComponent(serverId)}/config/${encodeURIComponent(serviceId)}`,
+      { method: "POST", body: JSON.stringify(body) }
+    ),
+
+  // Remote Releases & Local Packages
+  listRemoteReleases: (serverId: string, serviceId: string, workspaceId?: string, envId?: string) => {
+    const q = new URLSearchParams();
+    if (workspaceId) q.set("workspace_id", workspaceId);
+    if (envId) q.set("env_id", envId);
+    return req<RemoteReleasesResponse>(
+      `/api/v1/servers/${encodeURIComponent(serverId)}/releases/${encodeURIComponent(serviceId)}?${q.toString()}`
+    );
+  },
+  deleteRemoteReleases: (
+    serverId: string,
+    serviceId: string,
+    body: { env_id?: string; workspace_id?: string; versions: string[]; delete_package?: boolean }
+  ) =>
+    req<any>(
+      `/api/v1/servers/${encodeURIComponent(serverId)}/releases/${encodeURIComponent(serviceId)}/delete`,
+      { method: "POST", body: JSON.stringify(body) }
+    ),
+  pruneRemoteReleases: (
+    serverId: string,
+    body: {
+      env_id?: string;
+      workspace_id?: string;
+      service_id: string;
+      keep: number;
+      delete_packages?: boolean;
+    }
+  ) =>
+    req<any>(`/api/v1/servers/${encodeURIComponent(serverId)}/releases/prune`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  listLocalPackages: (workspaceId?: string, projectId?: string) => {
+    const q = new URLSearchParams();
+    if (workspaceId) q.set("workspace_id", workspaceId);
+    if (projectId) q.set("project_id", projectId);
+    return req<LocalPackagesList>(`/api/v1/packages?${q.toString()}`);
+  },
+  deleteLocalPackages: (filenames: string[]) =>
+    req<any>("/api/v1/packages/delete", { method: "POST", body: JSON.stringify({ filenames }) }),
+  pruneLocalPackages: (keep: number, workspaceId?: string, projectId?: string) =>
+    req<any>("/api/v1/packages/prune", {
+      method: "POST",
+      body: JSON.stringify({ keep, workspace_id: workspaceId, project_id: projectId }),
+    }),
+
+  // Workflows
+  listWorkflows: (workspaceId?: string) =>
+    req<{ workflows: Workflow[] }>(
+      `/api/v1/workflows${workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ""}`
+    ),
+  saveWorkflow: (wf: Partial<Workflow>, isEdit: boolean) =>
+    isEdit && wf.id
+      ? req<{ workflow: Workflow }>(`/api/v1/workflows/${encodeURIComponent(wf.id)}`, {
+          method: "PUT",
+          body: JSON.stringify(wf),
+        })
+      : req<{ workflow: Workflow }>("/api/v1/workflows", {
+          method: "POST",
+          body: JSON.stringify(wf),
+        }),
+  deleteWorkflow: (id: string) =>
+    req<{ ok: boolean }>(`/api/v1/workflows/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  workflowToYaml: (wf: Workflow) =>
+    req<{ yaml: string }>("/api/v1/workflows/to-yaml", { method: "POST", body: JSON.stringify(wf) }),
+  workflowFromYaml: (workspace_id: string, yaml: string) =>
+    req<{ workflow: Workflow }>("/api/v1/workflows/from-yaml", {
+      method: "POST",
+      body: JSON.stringify({ workspace_id, yaml }),
+    }),
+
+  // Deploy & Tasks
+  previewDeploy: (body: {
+    workspace_id: string;
+    env_id?: string;
+    server_id?: string;
+    service_ids: string[];
+    version?: string;
+    package_only?: boolean;
+  }) => req<DeployPreview>("/api/v1/deploy/preview", { method: "POST", body: JSON.stringify(body) }),
+  launchDeploy: (body: {
+    workspace_id: string;
+    env_id?: string;
+    server_id?: string;
+    service_ids: string[];
+    version?: string;
+    skip_build?: boolean;
+    sync_config?: boolean;
+    update_nginx?: boolean;
+    allow_placeholder?: boolean;
+    package_only?: boolean;
+  }) => req<{ task: TaskSummary }>("/api/v1/tasks/deploy", { method: "POST", body: JSON.stringify(body) }),
+  launchAction: (body: {
+    workspace_id?: string;
+    env_id?: string;
+    server_id: string;
+    action: string;
+    service_id?: string;
+    target_release?: string;
+  }) => req<{ task: TaskSummary }>("/api/v1/tasks/action", { method: "POST", body: JSON.stringify(body) }),
+  launchWorkflow: (body: {
+    workflow_id: string;
+    env_id?: string;
+    server_id?: string;
+    version?: string;
+    variables?: Record<string, string>;
+    service_ids?: string[];
+  }) => req<{ task: TaskSummary }>("/api/v1/tasks/workflow", { method: "POST", body: JSON.stringify(body) }),
+  listTasks: (workspaceId?: string) =>
+    req<{ tasks: TaskSummary[]; history: HistoryEntry[] }>(
+      `/api/v1/tasks${workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ""}`
+    ),
+  getTask: (taskId: string) =>
+    req<{ task: TaskSummary; logs: string[] }>(`/api/v1/tasks/${encodeURIComponent(taskId)}`),
+  cancelTask: (taskId: string) =>
+    req<{ task: TaskSummary }>(`/api/v1/tasks/${encodeURIComponent(taskId)}/cancel`, {
+      method: "POST",
+    }),
+};
+
+export function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val.toFixed(val >= 100 || idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
