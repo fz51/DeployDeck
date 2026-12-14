@@ -355,3 +355,56 @@ export interface LocalToolchainReport {
   java_home: string;
   tools: LocalToolStatus[];
 }
+
+export interface RemoteFileEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  is_symlink: boolean;
+  size: number;
+  mode: string;
+  modified_at: string;
+}
+
+export interface SftpListResult {
+  cwd: string;
+  entries: RemoteFileEntry[];
+}
+
+export interface SharedFileItem {
+  id: string;
+  name: string;
+  local_path: string;
+  size_bytes: number;
+  added_at: string;
+  download_count: number;
+}
+
+export interface ReceivedFileItem {
+  id: string;
+  name: string;
+  saved_path: string;
+  size_bytes: number;
+  from_ip: string;
+  received_at: string;
+}
+
+export interface TextClipItem {
+  id: string;
+  sender: string;
+  text: string;
+  created_at: string;
+}
+
+export interface TransferStatus {
+  running: boolean;
+  port: number;
+  bound_addr: string;
+  pin: string;
+  require_pin: boolean;
+  receive_dir: string;
+  urls: string[];
+  shared_files: SharedFileItem[];
+  received_files: ReceivedFileItem[];
+  text_clips: TextClipItem[];
+}

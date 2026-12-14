@@ -1,13 +1,11 @@
 import React, { useMemo, useState } from "react";
 import {
-  Archive,
   Box,
   Layers,
-  LayoutDashboard,
   Rocket,
   Search,
-  Server as ServerIcon,
   Settings,
+  Terminal,
   Wrench,
 } from "lucide-react";
 import type { Environment, Workspace } from "../lib/types";
@@ -37,25 +35,52 @@ export const CommandPalette: React.FC<Props> = ({
 
   const items = useMemo(() => {
     const base = [
-      { id: "nav-dashboard", label: "前往：概览大盘", group: "导航", icon: LayoutDashboard, run: () => onNavigate("dashboard") },
-      { id: "nav-deploy", label: "前往：发布中心（服务发布 / 自定义流程）", group: "导航", icon: Rocket, run: () => onNavigate("deploy") },
-      { id: "nav-servers", label: "前往：服务器管家与实时监控", group: "导航", icon: ServerIcon, run: () => onNavigate("servers") },
-      { id: "nav-assets", label: "前往：版本回滚与离线包资产", group: "导航", icon: Archive, run: () => onNavigate("assets") },
-      { id: "nav-workspaces", label: "前往：空间、环境隔离与服务管理", group: "导航", icon: Layers, run: () => onNavigate("workspaces") },
-      { id: "nav-extensions", label: "前往：扩展箱（配置互转 / Cron 预览）", group: "导航", icon: Wrench, run: () => onNavigate("extensions") },
-      { id: "nav-settings", label: "前往：软件设置与自动更新", group: "导航", icon: Settings, run: () => onNavigate("settings") },
-      { id: "act-update", label: "立即检查 DeployDeck 软件更新", group: "动作", icon: Box, run: () => onCheckUpdate() },
+      {
+        id: "nav-spaces",
+        label: "前往：发布空间（选择空间与步骤发布中心）",
+        group: "导航",
+        icon: Layers,
+        run: () => onNavigate("spaces"),
+      },
+      {
+        id: "nav-remote",
+        label: "前往：远程连接（多标签 SSH 终端 + SFTP 文件浏览）",
+        group: "导航",
+        icon: Terminal,
+        run: () => onNavigate("remote"),
+      },
+      {
+        id: "nav-toolkit",
+        label: "前往：工具集（本地局域网文件互传 / 配置转换 / 编解码）",
+        group: "导航",
+        icon: Wrench,
+        run: () => onNavigate("toolkit"),
+      },
+      {
+        id: "nav-settings",
+        label: "前往：软件设置与自动更新",
+        group: "导航",
+        icon: Settings,
+        run: () => onNavigate("settings"),
+      },
+      {
+        id: "act-update",
+        label: "检查 DeployDeck 新版本更新",
+        group: "动作",
+        icon: Box,
+        run: () => onCheckUpdate(),
+      },
       ...workspaces.map((w) => ({
         id: `ws-${w.id}`,
-        label: `切换工作空间：${w.name}`,
-        group: "工作空间",
+        label: `进入发布空间：${w.name}`,
+        group: "发布空间",
         icon: Layers,
         run: () => onSelectWorkspace(w.id),
       })),
       ...environments.map((e) => ({
         id: `env-${e.id}`,
-        label: `切换当前环境：${e.name} (${e.code})`,
-        group: "环境隔离",
+        label: `切换当前空间环境：${e.name} (${e.code})`,
+        group: "环境切换",
         icon: Rocket,
         run: () => onSelectEnv(e.id),
       })),
@@ -76,7 +101,7 @@ export const CommandPalette: React.FC<Props> = ({
       onClick={onClose}
     >
       <div
-        className="surface-card w-full max-w-xl overflow-hidden rounded-xl border border-slate-700/80 shadow-2xl"
+        className="surface-card w-full max-w-xl overflow-hidden rounded-2xl border border-slate-700/80 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-3">
@@ -85,7 +110,7 @@ export const CommandPalette: React.FC<Props> = ({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="输入命令、页面、工作空间或环境名称..."
+            placeholder="搜索功能模块、发布空间或环境..."
             className="flex-1 bg-transparent text-sm outline-none"
           />
           <kbd className="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] text-slate-400">

@@ -2,6 +2,7 @@ use russh::client::{self, Handle};
 use russh::keys::{load_secret_key, PrivateKeyWithHashAlg};
 use russh::{Channel, ChannelMsg};
 use russh_sftp::client::SftpSession;
+use serde::Serialize;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,6 +53,23 @@ pub struct PtyHandle {
     pub channel: Channel<client::Msg>,
     _handle: Handle<ClientHandler>,
     _jump_handles: Vec<Handle<ClientHandler>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RemoteFileEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub size: u64,
+    pub mode: String,
+    pub modified_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SftpListResult {
+    pub cwd: String,
+    pub entries: Vec<RemoteFileEntry>,
 }
 
 impl SshRunner {
@@ -418,6 +436,246 @@ impl SshRunner {
             _handle: handle,
             _jump_handles: jumps,
         })
+    }
+
+    async fn open_sftp(
+        &self,
+    ) -> CoreResult<(Handle<ClientHandler>, Vec<Handle<ClientHandler>>, SftpSession)> {
+        let (handle, jumps) = self.connect().await?;
+        let chan = handle
+            .channel_open_session()
+            .await
+            .map_err(|e| CoreError::Ssh(format!("打开 SFTP 通道失败: {e}")))?;
+        chan.request_subsystem(true, "sftp")
+            .await
+            .map_err(|e| CoreError::Ssh(format!("请求 SFTP 子系统失败: {e}")))?;
+        let sftp = SftpSession::new(chan.into_stream())
+            .await
+            .map_err(|e| CoreError::Ssh(format!("初始化 SFTP 会话失败: {e}")))?;
+        Ok((handle, jumps, sftp))
+    }
+
+    /// 列出远端 SFTP 目录（HexHub 风格远程文件管理器）
+    pub async fn sftp_list_dir(&self, path: &str) -> CoreResult<SftpListResult> {
+        let (handle, _jumps, sftp) = self.open_sftp().await?;
+        let req_path = if path.trim().is_empty() || path.trim() == "~" {
+            "."
+        } else {
+            path.trim()
+        };
+        let cwd = sftp
+            .canonicalize(req_path)
+            .await
+            .unwrap_or_else(|_| req_path.to_string());
+        let rd = sftp
+            .read_dir(&cwd)
+            .await
+            .map_err(|e| CoreError::Ssh(format!("读取远端目录失败 ({cwd}): {e}")))?;
+
+        let mut entries = Vec::new();
+        for item in rd {
+            let meta = item.metadata();
+            let ftype = item.file_type();
+            let perm_bits = meta.permissions.unwrap_or(0) & 0o777;
+            let modified_at = meta
+                .mtime
+                .and_then(|ts| chrono::DateTime::from_timestamp(ts as i64, 0))
+                .map(|dt| {
+                    dt.with_timezone(&chrono::Local)
+                        .format("%Y-%m-%d %H:%M")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            entries.push(RemoteFileEntry {
+                name: item.file_name(),
+                path: item.path(),
+                is_dir: ftype.is_dir(),
+                is_symlink: ftype.is_symlink(),
+                size: meta.len(),
+                mode: format!("{perm_bits:04o}"),
+                modified_at,
+            });
+        }
+        entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+
+        let _ = sftp.close().await;
+        let _ = handle
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+        Ok(SftpListResult { cwd, entries })
+    }
+
+    /// 读取远端文本文件（供在线查看与编辑配置）
+    pub async fn sftp_read_text(&self, remote_path: &str, max_bytes: usize) -> CoreResult<String> {
+        let (handle, _jumps, sftp) = self.open_sftp().await?;
+        let mut f = sftp
+            .open(remote_path)
+            .await
+            .map_err(|e| CoreError::Ssh(format!("打开远端文件失败 ({remote_path}): {e}")))?;
+        let mut buf = Vec::new();
+        let mut chunk = vec![0u8; 64 * 1024];
+        loop {
+            let n = f
+                .read(&mut chunk)
+                .await
+                .map_err(|e| CoreError::Ssh(format!("读取远端文件失败: {e}")))?;
+            if n == 0 {
+                break;
+            }
+            if buf.len() + n > max_bytes {
+                let _ = sftp.close().await;
+                let _ = handle
+                    .disconnect(russh::Disconnect::ByApplication, "", "en")
+                    .await;
+                return Err(CoreError::BadRequest(format!(
+                    "文件体积超过在线编辑限制（{} KB），请使用下载功能",
+                    max_bytes / 1024
+                )));
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        let _ = sftp.close().await;
+        let _ = handle
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+        String::from_utf8(buf)
+            .map_err(|_| CoreError::BadRequest("该文件包含二进制内容，不支持作为文本在线编辑".into()))
+    }
+
+    /// 保存远端文本文件（支持自动 sudo 提权回退）
+    pub async fn sftp_write_text(&self, remote_path: &str, content: &str) -> CoreResult<()> {
+        let (handle, _jumps, sftp) = self.open_sftp().await?;
+        let direct = sftp.write(remote_path, content.as_bytes()).await;
+        let _ = sftp.close().await;
+        let _ = handle
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+        if direct.is_ok() {
+            return Ok(());
+        }
+        if self.server.use_sudo && self.server.user != "root" {
+            return self.upload_text(content, remote_path, 0o644, true, None).await;
+        }
+        Err(CoreError::Ssh(format!(
+            "写入远端文件失败 ({remote_path}): {}",
+            direct.unwrap_err()
+        )))
+    }
+
+    /// 通过 SFTP 下载远端文件到本地路径
+    pub async fn sftp_download_file(&self, remote_path: &str, local_path: &Path) -> CoreResult<u64> {
+        if let Some(parent) = local_path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let (handle, _jumps, sftp) = self.open_sftp().await?;
+        let mut src = sftp
+            .open(remote_path)
+            .await
+            .map_err(|e| CoreError::Ssh(format!("打开远端文件失败 ({remote_path}): {e}")))?;
+        let mut dst = tokio::fs::File::create(local_path).await?;
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut total: u64 = 0;
+        loop {
+            let n = src
+                .read(&mut buf)
+                .await
+                .map_err(|e| CoreError::Ssh(format!("SFTP 读取失败: {e}")))?;
+            if n == 0 {
+                break;
+            }
+            dst.write_all(&buf[..n]).await?;
+            total += n as u64;
+        }
+        dst.flush().await?;
+        let _ = sftp.close().await;
+        let _ = handle
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+        Ok(total)
+    }
+
+    /// 创建远端目录
+    pub async fn sftp_mkdir(&self, remote_path: &str) -> CoreResult<()> {
+        let (handle, _jumps, sftp) = self.open_sftp().await?;
+        let res = sftp.create_dir(remote_path).await;
+        let _ = sftp.close().await;
+        let _ = handle
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+        if res.is_ok() {
+            return Ok(());
+        }
+        let out = self
+            .run_script(&format!("mkdir -p {}", shell_quote(remote_path)), true, None, None)
+            .await?;
+        if out.exit_code != 0 {
+            return Err(CoreError::Ssh(format!(
+                "创建远端目录失败: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
+    /// 删除远端文件或目录（目录支持递归删除）
+    pub async fn sftp_remove(&self, remote_path: &str, is_dir: bool) -> CoreResult<()> {
+        let trimmed = remote_path.trim();
+        if trimmed.is_empty() || trimmed == "/" || trimmed == "/*" {
+            return Err(CoreError::BadRequest("拒绝删除根目录或空路径".into()));
+        }
+        if !is_dir {
+            let (handle, _jumps, sftp) = self.open_sftp().await?;
+            let res = sftp.remove_file(trimmed).await;
+            let _ = sftp.close().await;
+            let _ = handle
+                .disconnect(russh::Disconnect::ByApplication, "", "en")
+                .await;
+            if res.is_ok() {
+                return Ok(());
+            }
+        }
+        let out = self
+            .run_script(&format!("rm -rf {}", shell_quote(trimmed)), true, None, None)
+            .await?;
+        if out.exit_code != 0 {
+            return Err(CoreError::Ssh(format!(
+                "删除远端路径失败: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
+    /// 重命名或移动远端文件/目录
+    pub async fn sftp_rename(&self, old_path: &str, new_path: &str) -> CoreResult<()> {
+        let (handle, _jumps, sftp) = self.open_sftp().await?;
+        let res = sftp.rename(old_path, new_path).await;
+        let _ = sftp.close().await;
+        let _ = handle
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+        if res.is_ok() {
+            return Ok(());
+        }
+        let out = self
+            .run_script(
+                &format!("mv {} {}", shell_quote(old_path), shell_quote(new_path)),
+                true,
+                None,
+                None,
+            )
+            .await?;
+        if out.exit_code != 0 {
+            return Err(CoreError::Ssh(format!(
+                "重命名远端路径失败: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
     }
 }
 

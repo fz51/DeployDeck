@@ -41,6 +41,8 @@ interface Props {
   services: Service[];
   servers: Server[];
   workflows: Workflow[];
+  servicesOnly?: boolean;
+  externalServerId?: string;
   onRefreshAll: () => Promise<void>;
   onOpenTask: (taskId: string) => void;
   onNavigate: (tab: string) => void;
@@ -64,6 +66,8 @@ export const DeployPage: React.FC<Props> = ({
   services,
   servers,
   workflows,
+  servicesOnly = false,
+  externalServerId,
   onRefreshAll,
   onOpenTask,
   onNavigate,
@@ -110,10 +114,12 @@ export const DeployPage: React.FC<Props> = ({
   const [wfRunVersion, setWfRunVersion] = useState("");
 
   useEffect(() => {
-    if (boundServers.length > 0 && !boundServers.some((s) => s.id === selectedServerId)) {
+    if (externalServerId) {
+      setSelectedServerId(externalServerId);
+    } else if (boundServers.length > 0 && !boundServers.some((s) => s.id === selectedServerId)) {
       setSelectedServerId(boundServers[0].id);
     }
-  }, [boundServers, selectedServerId]);
+  }, [boundServers, selectedServerId, externalServerId]);
 
   useEffect(() => {
     if (services.length > 0 && selectedIds.length === 0) {
@@ -426,52 +432,70 @@ export const DeployPage: React.FC<Props> = ({
   return (
     <div className="space-y-4">
       {/* Sub-navigation + Server Target Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900/60 p-1 text-xs">
-          <button
-            onClick={() => setSubTab("services")}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 font-medium cursor-pointer ${
-              subTab === "services" ? "bg-sky-600 text-white" : "text-muted hover:text-slate-100"
-            }`}
-          >
-            <Rocket className="h-3.5 w-3.5" />
-            服务清单发布（宿主机原生）
-          </button>
-          <button
-            onClick={() => setSubTab("workflows")}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 font-medium cursor-pointer ${
-              subTab === "workflows" ? "bg-sky-600 text-white" : "text-muted hover:text-slate-100"
-            }`}
-          >
-            <GitBranch className="h-3.5 w-3.5" />
-            自定义发布流程 ({workflows.length})
-          </button>
-        </div>
+      {!servicesOnly && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900/60 p-1 text-xs">
+            <button
+              onClick={() => setSubTab("services")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 font-medium cursor-pointer ${
+                subTab === "services" ? "bg-sky-600 text-white" : "text-muted hover:text-slate-100"
+              }`}
+            >
+              <Rocket className="h-3.5 w-3.5" />
+              服务清单发布（宿主机原生）
+            </button>
+            <button
+              onClick={() => setSubTab("workflows")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 font-medium cursor-pointer ${
+                subTab === "workflows" ? "bg-sky-600 text-white" : "text-muted hover:text-slate-100"
+              }`}
+            >
+              <GitBranch className="h-3.5 w-3.5" />
+              自定义发布流程 ({workflows.length})
+            </button>
+          </div>
 
-        <div className="flex items-center gap-2 text-xs">
-          <span className="text-muted">目标主机：</span>
-          <select
-            value={selectedServerId}
-            onChange={(e) => setSelectedServerId(e.target.value)}
-            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs outline-none focus:border-sky-500"
-          >
-            {boundServers.length === 0 && <option value="">（当前环境暂无绑定主机）</option>}
-            {boundServers.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name} ({s.host}:{s.port})
-              </option>
-            ))}
-          </select>
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-muted">目标主机：</span>
+            <select
+              value={selectedServerId}
+              onChange={(e) => setSelectedServerId(e.target.value)}
+              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs outline-none focus:border-sky-500"
+            >
+              {boundServers.length === 0 && <option value="">（当前环境暂无绑定主机）</option>}
+              {boundServers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.host}:{s.port})
+                </option>
+              ))}
+            </select>
+            <button
+              onClick={() => refreshRemoteStatus(false)}
+              disabled={!selectedServerId || loadingStatus}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingStatus ? "animate-spin" : ""}`} />
+              刷新远端状态
+            </button>
+          </div>
+        </div>
+      )}
+
+      {servicesOnly && (
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <div className="text-muted">
+            服务清单模式适合批量构建、原子发布与集中启停同一空间内的多个微应用/微服务（如 ProKeeper 案例）。
+          </div>
           <button
             onClick={() => refreshRemoteStatus(false)}
             disabled={!selectedServerId || loadingStatus}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs hover:bg-slate-800 disabled:opacity-40 cursor-pointer shrink-0"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loadingStatus ? "animate-spin" : ""}`} />
             刷新远端状态
           </button>
         </div>
-      </div>
+      )}
 
       {/* TAB 1: Native Service List Deployment */}
       {subTab === "services" && (

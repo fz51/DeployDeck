@@ -1,5 +1,5 @@
 use deploydeck_core::DeployEngine;
-use deploydeck_server::{start_embedded_server, AppState};
+use deploydeck_server::{start_embedded_server, transfer::TransferHub, AppState};
 use std::path::PathBuf;
 
 #[tokio::main]
@@ -35,6 +35,7 @@ async fn main() -> anyhow::Result<()> {
     let token = engine.store.get_settings().remote_api.token;
     let state = AppState {
         engine,
+        transfer: TransferHub::new(),
         desktop_token: token.clone(),
         mode: "headless-hub".into(),
         app_version: env!("CARGO_PKG_VERSION").into(),

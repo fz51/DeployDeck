@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
     AppSettings, BackupBundle, Environment, HistoryEntry, RemoteApiSettings, Server, Service,
-    StateSnapshot, Workflow, Workspace,
+    StateSnapshot, Workflow, WorkflowStep, Workspace,
 };
 use crate::templates;
 use crate::vault::{generate_token, Vault};
@@ -345,6 +345,276 @@ impl Store {
             }
             guard.state.workflows.push(wf);
         }
+
+        write_json_atomic(&self.data_dir.join("state.json"), &guard.state)?;
+        Ok(ws)
+    }
+
+    /// 按通用案例模板一键创建发布空间（blank / frontend-static / java-spring / docker-compose / prokeeper）
+    pub fn create_workspace_from_template(
+        &self,
+        template_id: &str,
+        name: Option<&str>,
+        repo_root: &str,
+    ) -> CoreResult<Workspace> {
+        if template_id == "prokeeper" || template_id == "prokeeper-platform" {
+            return self.import_prokeeper_preset(repo_root, name);
+        }
+
+        let mk = |id: &str, name: &str, step_type: &str, timeout_sec: u64, config: serde_json::Value| {
+            WorkflowStep {
+                id: id.into(),
+                name: name.into(),
+                step_type: step_type.into(),
+                enabled: true,
+                timeout_sec,
+                continue_on_error: false,
+                on_failure_cmd: None,
+                config,
+            }
+        };
+
+        let now = Utc::now();
+        let (default_name, desc, deploy_root, steps): (&str, &str, &str, Vec<WorkflowStep>) =
+            match template_id {
+                "frontend-static" => (
+                    "前端站点发布空间",
+                    "通用 Vite / React / Vue 静态前端发布案例：本地编译 → 打包归档 → SFTP 推送 → 远端解压原子切换 → HTTP 探活",
+                    "/opt/apps/web",
+                    vec![
+                        mk(
+                            "step-build",
+                            "本地安装与编译前端",
+                            "local_shell",
+                            600,
+                            serde_json::json!({
+                                "cwd": "{{workspace.repo_root}}",
+                                "command": "pnpm build"
+                            }),
+                        ),
+                        mk(
+                            "step-pack",
+                            "打包 dist 产物 (.tar.gz)",
+                            "archive_package",
+                            180,
+                            serde_json::json!({
+                                "source_path": "{{workspace.repo_root}}/dist",
+                                "package_name": "web-{{vars.version}}"
+                            }),
+                        ),
+                        mk(
+                            "step-upload",
+                            "SFTP 上传发布包到服务器",
+                            "sftp_upload",
+                            300,
+                            serde_json::json!({
+                                "local_path": "{{steps.step-pack.archive_path}}",
+                                "remote_path": "{{env.deploy_root}}/packages/web-{{vars.version}}.tar.gz"
+                            }),
+                        ),
+                        mk(
+                            "step-switch",
+                            "远端解压并原子切换软链",
+                            "ssh_exec",
+                            120,
+                            serde_json::json!({
+                                "use_sudo": true,
+                                "script": "set -e\nmkdir -p {{env.deploy_root}}/releases/{{vars.version}}\ntar -xzf {{env.deploy_root}}/packages/web-{{vars.version}}.tar.gz -C {{env.deploy_root}}/releases/{{vars.version}}\nln -sfn {{env.deploy_root}}/releases/{{vars.version}} {{env.deploy_root}}/current\nnginx -t && systemctl reload nginx || true\necho \"前端已切换至 {{vars.version}}\""
+                            }),
+                        ),
+                        mk(
+                            "step-health",
+                            "访问探活校验",
+                            "http_health_check",
+                            45,
+                            serde_json::json!({
+                                "url": "http://{{server.host}}:{{env.gateway_port}}/",
+                                "expect_status": 200,
+                                "retries": 5,
+                                "interval_sec": 2
+                            }),
+                        ),
+                    ],
+                ),
+                "java-spring" => (
+                    "Java / Spring Boot 发布空间",
+                    "通用 Java JAR 后端发布案例：Maven 编译 → SFTP 上传 JAR → 远端备份与重启服务 → 接口健康检查",
+                    "/opt/apps/backend",
+                    vec![
+                        mk(
+                            "step-mvn",
+                            "Maven 编译打包",
+                            "local_shell",
+                            900,
+                            serde_json::json!({
+                                "cwd": "{{workspace.repo_root}}",
+                                "command": "mvn clean package -DskipTests"
+                            }),
+                        ),
+                        mk(
+                            "step-upload",
+                            "SFTP 上传 JAR 包",
+                            "sftp_upload",
+                            300,
+                            serde_json::json!({
+                                "local_path": "{{workspace.repo_root}}/target/app.jar",
+                                "remote_path": "{{env.deploy_root}}/releases/app-{{vars.version}}.jar"
+                            }),
+                        ),
+                        mk(
+                            "step-restart",
+                            "切换软链并重启服务",
+                            "ssh_exec",
+                            120,
+                            serde_json::json!({
+                                "use_sudo": true,
+                                "script": "set -e\nln -sfn {{env.deploy_root}}/releases/app-{{vars.version}}.jar {{env.deploy_root}}/current.jar\nsystemctl restart {{env.APP_SERVICE}}\nsystemctl status {{env.APP_SERVICE}} --no-pager | head -n 12"
+                            }),
+                        ),
+                        mk(
+                            "step-health",
+                            "健康接口探活",
+                            "http_health_check",
+                            60,
+                            serde_json::json!({
+                                "url": "http://{{server.host}}:{{env.gateway_port}}/actuator/health",
+                                "expect_status": 200,
+                                "retries": 10,
+                                "interval_sec": 3
+                            }),
+                        ),
+                    ],
+                ),
+                "docker-compose" => (
+                    "Docker Compose 发布空间",
+                    "通用容器滚动发布案例：上传/同步编排配置 → 拉取镜像无感重建容器 → 接口探活",
+                    "/opt/apps/stack",
+                    vec![
+                        mk(
+                            "step-up",
+                            "拉取镜像并滚动重启容器",
+                            "ssh_exec",
+                            600,
+                            serde_json::json!({
+                                "use_sudo": false,
+                                "script": "set -e\ncd {{env.deploy_root}}\ndocker compose pull\ndocker compose up -d --remove-orphans\ndocker compose ps"
+                            }),
+                        ),
+                        mk(
+                            "step-health",
+                            "服务探活校验",
+                            "http_health_check",
+                            60,
+                            serde_json::json!({
+                                "url": "http://{{server.host}}:{{env.gateway_port}}/health",
+                                "expect_status": 200,
+                                "retries": 8,
+                                "interval_sec": 3
+                            }),
+                        ),
+                    ],
+                ),
+                _ => (
+                    "自定义通用发布空间",
+                    "空白通用发布空间，可自由按需编排本地构建、打包、SFTP 上传、远端脚本与探活步骤",
+                    "/opt/apps/demo",
+                    vec![
+                        mk(
+                            "step-build",
+                            "步骤 1：本地构建或准备产物",
+                            "local_shell",
+                            300,
+                            serde_json::json!({
+                                "cwd": "{{workspace.repo_root}}",
+                                "command": "echo \"开始构建版本 {{vars.version}}\""
+                            }),
+                        ),
+                        mk(
+                            "step-remote",
+                            "步骤 2：远端服务器执行发布命令",
+                            "ssh_exec",
+                            180,
+                            serde_json::json!({
+                                "use_sudo": false,
+                                "script": "echo \"目标主机: $(hostname) | 环境: {{env.name}} | 目录: {{env.deploy_root}}\""
+                            }),
+                        ),
+                    ],
+                ),
+            };
+
+        let mut guard = self.inner.write().unwrap();
+        let ws_id = format!("ws-{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let ws_name = name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_name)
+            .to_string();
+
+        let ws = Workspace {
+            id: ws_id.clone(),
+            name: ws_name.clone(),
+            description: desc.into(),
+            repo_root: repo_root.trim().to_string(),
+            preset: Some(template_id.to_string()),
+            created_at: now,
+            updated_at: now,
+        };
+        guard.state.workspaces.push(ws.clone());
+
+        let mut test_vars = HashMap::new();
+        test_vars.insert("APP_SERVICE".into(), "my-app".into());
+        let mut prod_vars = HashMap::new();
+        prod_vars.insert("APP_SERVICE".into(), "my-app".into());
+
+        guard.state.environments.push(Environment {
+            id: format!("{ws_id}-test"),
+            workspace_id: ws_id.clone(),
+            name: "测试环境".into(),
+            code: "test".into(),
+            env_type: "test".into(),
+            color: "#10b981".into(),
+            protected: false,
+            require_confirm: false,
+            deploy_root: deploy_root.into(),
+            gateway_port: 80,
+            run_user: "root".into(),
+            server_ids: vec![],
+            variables: test_vars,
+            notes: "日常联调与测试验证环境".into(),
+            created_at: now,
+            updated_at: now,
+        });
+
+        guard.state.environments.push(Environment {
+            id: format!("{ws_id}-prod"),
+            workspace_id: ws_id.clone(),
+            name: "生产环境".into(),
+            code: "prod".into(),
+            env_type: "prod".into(),
+            color: "#ef4444".into(),
+            protected: true,
+            require_confirm: true,
+            deploy_root: deploy_root.into(),
+            gateway_port: 80,
+            run_user: "root".into(),
+            server_ids: vec![],
+            variables: prod_vars,
+            notes: "受保护生产环境（发布前需二次确认）".into(),
+            created_at: now,
+            updated_at: now,
+        });
+
+        guard.state.workflows.push(Workflow {
+            id: format!("wf-{}", &Uuid::new_v4().simple().to_string()[..8]),
+            workspace_id: ws_id.clone(),
+            name: format!("{ws_name} · 默认发布流程"),
+            description: desc.into(),
+            steps,
+            variables: HashMap::new(),
+            created_at: now,
+            updated_at: now,
+        });
 
         write_json_atomic(&self.data_dir.join("state.json"), &guard.state)?;
         Ok(ws)
@@ -961,5 +1231,23 @@ mod tests {
 
         let dec = store.get_server_decrypted("test-host").unwrap();
         assert_eq!(dec.password.as_deref(), Some("s3cr3t!"));
+    }
+
+    #[test]
+    fn generic_workspace_templates_work_independently() {
+        let dir = tempdir().unwrap();
+        let store = Store::open(Some(dir.path().to_path_buf())).unwrap();
+
+        for tpl in ["blank", "frontend-static", "java-spring", "docker-compose"] {
+            let ws = store
+                .create_workspace_from_template(tpl, Some(&format!("ws-{tpl}")), "/tmp/repo")
+                .unwrap();
+            assert_eq!(ws.name, format!("ws-{tpl}"));
+            assert_eq!(store.list_environments(Some(&ws.id)).len(), 2);
+            let wfs = store.list_workflows(Some(&ws.id));
+            assert_eq!(wfs.len(), 1);
+            assert!(!wfs[0].steps.is_empty());
+            assert_eq!(store.list_services(Some(&ws.id)).len(), 0);
+        }
     }
 }

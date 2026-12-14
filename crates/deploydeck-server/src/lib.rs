@@ -1,3 +1,5 @@
+pub mod transfer;
+
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
@@ -9,7 +11,7 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
     },
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use deploydeck_core::{
@@ -20,11 +22,13 @@ use deploydeck_core::{
         self, default_version, effective_deploy_root, DeployOptions,
     },
     packages,
+    store::expand_home,
     tasks::{LaunchMeta, TaskEvent},
     templates,
     workflow::{self, WorkflowRunParams},
     DeployEngine,
 };
+use transfer::TransferHub;
 use futures_util::{SinkExt, Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -40,6 +44,7 @@ use tower_http::cors::CorsLayer;
 #[derive(Clone)]
 pub struct AppState {
     pub engine: DeployEngine,
+    pub transfer: TransferHub,
     pub desktop_token: String,
     pub mode: String, // desktop-embedded | headless-hub
     pub app_version: String,
@@ -129,6 +134,10 @@ pub fn build_router(state: AppState) -> Router {
             post(import_prokeeper),
         )
         .route(
+            "/api/v1/workspaces/from-template",
+            post(create_workspace_from_template),
+        )
+        .route(
             "/api/v1/workspaces/{id}",
             put(update_workspace).delete(delete_workspace),
         )
@@ -180,6 +189,24 @@ pub fn build_router(state: AppState) -> Router {
             post(delete_server_releases),
         )
         .route("/api/v1/servers/{id}/terminal", get(server_terminal_ws))
+        // HexHub 风格远程 SFTP 文件管理
+        .route("/api/v1/servers/{id}/sftp/list", get(sftp_list_dir))
+        .route("/api/v1/servers/{id}/sftp/read", get(sftp_read_text))
+        .route("/api/v1/servers/{id}/sftp/write", post(sftp_write_text))
+        .route("/api/v1/servers/{id}/sftp/upload", post(sftp_upload_file))
+        .route("/api/v1/servers/{id}/sftp/download", post(sftp_download_file))
+        .route("/api/v1/servers/{id}/sftp/mkdir", post(sftp_mkdir))
+        .route("/api/v1/servers/{id}/sftp/remove", post(sftp_remove))
+        .route("/api/v1/servers/{id}/sftp/rename", post(sftp_rename))
+        // 工具集：本地局域网文件互传与双向文本速传
+        .route("/api/v1/transfer/status", get(transfer_status))
+        .route("/api/v1/transfer/start", post(transfer_start))
+        .route("/api/v1/transfer/stop", post(transfer_stop))
+        .route("/api/v1/transfer/share", post(transfer_share))
+        .route("/api/v1/transfer/share/{id}", delete(transfer_unshare))
+        .route("/api/v1/transfer/received/{id}", delete(transfer_remove_received))
+        .route("/api/v1/transfer/clips", post(transfer_add_clip))
+        .route("/api/v1/transfer/clips/{id}", delete(transfer_remove_clip))
         // 自定义发布流程
         .route(
             "/api/v1/workflows",
@@ -1475,4 +1502,254 @@ async fn stream_task(
 
     let _ = HeaderValue::from_static("no-cache");
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
+}
+
+// ---------- Generic Workspace Templates ----------
+
+#[derive(Deserialize)]
+struct CreateFromTemplateReq {
+    template_id: String,
+    name: Option<String>,
+    #[serde(default)]
+    repo_root: String,
+}
+
+async fn create_workspace_from_template(
+    State(state): State<AppState>,
+    Json(body): Json<CreateFromTemplateReq>,
+) -> ApiResult<Json<Value>> {
+    let ws = state.engine.store.create_workspace_from_template(
+        &body.template_id,
+        body.name.as_deref(),
+        &body.repo_root,
+    )?;
+    let envs = state.engine.store.list_environments(Some(&ws.id));
+    let services = state.engine.store.list_services(Some(&ws.id));
+    let workflows = state.engine.store.list_workflows(Some(&ws.id));
+    Ok(Json(json!({
+        "workspace": ws,
+        "environments": envs,
+        "services": services,
+        "workflows": workflows,
+    })))
+}
+
+// ---------- HexHub-Style SFTP File Browser ----------
+
+#[derive(Deserialize)]
+struct SftpPathQuery {
+    #[serde(default)]
+    path: String,
+}
+
+async fn sftp_list_dir(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<SftpPathQuery>,
+) -> ApiResult<Json<Value>> {
+    let runner = state.engine.ssh_runner(&id)?;
+    let res = runner.sftp_list_dir(&q.path).await?;
+    Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
+}
+
+async fn sftp_read_text(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<SftpPathQuery>,
+) -> ApiResult<Json<Value>> {
+    let runner = state.engine.ssh_runner(&id)?;
+    let content = runner.sftp_read_text(&q.path, 2 * 1024 * 1024).await?;
+    Ok(Json(json!({ "path": q.path, "content": content })))
+}
+
+#[derive(Deserialize)]
+struct SftpWriteReq {
+    path: String,
+    content: String,
+}
+
+async fn sftp_write_text(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SftpWriteReq>,
+) -> ApiResult<Json<Value>> {
+    let runner = state.engine.ssh_runner(&id)?;
+    runner.sftp_write_text(&body.path, &body.content).await?;
+    Ok(Json(json!({ "ok": true, "path": body.path })))
+}
+
+#[derive(Deserialize)]
+struct SftpUploadReq {
+    local_path: String,
+    remote_path: String,
+    mode: Option<u32>,
+}
+
+async fn sftp_upload_file(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SftpUploadReq>,
+) -> ApiResult<Json<Value>> {
+    let runner = state.engine.ssh_runner(&id)?;
+    let local = expand_home(&body.local_path);
+    runner
+        .upload_file(&local, &body.remote_path, body.mode.unwrap_or(0o644), None, None)
+        .await?;
+    Ok(Json(json!({ "ok": true, "remote_path": body.remote_path })))
+}
+
+#[derive(Deserialize)]
+struct SftpDownloadReq {
+    remote_path: String,
+    local_path: String,
+}
+
+async fn sftp_download_file(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SftpDownloadReq>,
+) -> ApiResult<Json<Value>> {
+    let runner = state.engine.ssh_runner(&id)?;
+    let local = expand_home(&body.local_path);
+    let bytes = runner.sftp_download_file(&body.remote_path, &local).await?;
+    Ok(Json(json!({
+        "ok": true,
+        "local_path": local.to_string_lossy(),
+        "bytes": bytes
+    })))
+}
+
+#[derive(Deserialize)]
+struct SftpMkdirReq {
+    path: String,
+}
+
+async fn sftp_mkdir(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SftpMkdirReq>,
+) -> ApiResult<Json<Value>> {
+    let runner = state.engine.ssh_runner(&id)?;
+    runner.sftp_mkdir(&body.path).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct SftpRemoveReq {
+    path: String,
+    #[serde(default)]
+    is_dir: bool,
+}
+
+async fn sftp_remove(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SftpRemoveReq>,
+) -> ApiResult<Json<Value>> {
+    let runner = state.engine.ssh_runner(&id)?;
+    runner.sftp_remove(&body.path, body.is_dir).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct SftpRenameReq {
+    old_path: String,
+    new_path: String,
+}
+
+async fn sftp_rename(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SftpRenameReq>,
+) -> ApiResult<Json<Value>> {
+    let runner = state.engine.ssh_runner(&id)?;
+    runner.sftp_rename(&body.old_path, &body.new_path).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- Toolkit: Local LAN File Transfer ----------
+
+async fn transfer_status(State(state): State<AppState>) -> Json<Value> {
+    Json(serde_json::to_value(state.transfer.status()).unwrap_or_else(|_| json!({})))
+}
+
+#[derive(Deserialize)]
+struct TransferStartReq {
+    port: Option<u16>,
+    receive_dir: Option<String>,
+    require_pin: Option<bool>,
+}
+
+async fn transfer_start(
+    State(state): State<AppState>,
+    Json(body): Json<TransferStartReq>,
+) -> ApiResult<Json<Value>> {
+    let st = state
+        .transfer
+        .start(body.port, body.receive_dir, body.require_pin)
+        .await
+        .map_err(CoreError::BadRequest)?;
+    Ok(Json(serde_json::to_value(st).unwrap_or_else(|_| json!({}))))
+}
+
+async fn transfer_stop(State(state): State<AppState>) -> Json<Value> {
+    let st = state.transfer.stop();
+    Json(serde_json::to_value(st).unwrap_or_else(|_| json!({})))
+}
+
+#[derive(Deserialize)]
+struct TransferShareReq {
+    paths: Vec<String>,
+}
+
+async fn transfer_share(
+    State(state): State<AppState>,
+    Json(body): Json<TransferShareReq>,
+) -> ApiResult<Json<Value>> {
+    let st = state
+        .transfer
+        .add_shared_paths(body.paths)
+        .map_err(CoreError::BadRequest)?;
+    Ok(Json(serde_json::to_value(st).unwrap_or_else(|_| json!({}))))
+}
+
+async fn transfer_unshare(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Json<Value> {
+    let st = state.transfer.remove_shared(&id);
+    Json(serde_json::to_value(st).unwrap_or_else(|_| json!({})))
+}
+
+async fn transfer_remove_received(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Json<Value> {
+    let st = state.transfer.remove_received(&id);
+    Json(serde_json::to_value(st).unwrap_or_else(|_| json!({})))
+}
+
+#[derive(Deserialize)]
+struct TransferClipReq {
+    text: String,
+    sender: Option<String>,
+}
+
+async fn transfer_add_clip(
+    State(state): State<AppState>,
+    Json(body): Json<TransferClipReq>,
+) -> ApiResult<Json<Value>> {
+    let st = state
+        .transfer
+        .add_clip(body.sender.as_deref().unwrap_or("本机桌面端"), &body.text)
+        .map_err(CoreError::BadRequest)?;
+    Ok(Json(serde_json::to_value(st).unwrap_or_else(|_| json!({}))))
+}
+
+async fn transfer_remove_clip(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Json<Value> {
+    let st = state.transfer.remove_clip(&id);
+    Json(serde_json::to_value(st).unwrap_or_else(|_| json!({})))
 }

@@ -105,10 +105,11 @@ jobs:
           releaseName: "发布台 DeployDeck v__VERSION__"
           releaseBody: |
             ## 发布台 · DeployDeck v__VERSION__
-            - 纯 Rust + Tauri v2 高性能单进程桌面软件（已开启 Ed25519 自动更新签名）
-            - 内置 ProKeeper Platform 官方空间模板（测试/生产环境强隔离、宿主机原生原子发布与秒级回滚）
-            - 支持自定义发布流程（可视化步骤 ↔ YAML 双向同步）、轻量服务器管家监控与应急 SSH 终端
-            - 预留 `/api/v1/*` 远程与移动端接入协议
+            - 全新 HexHub 风格极简布局：左侧窄图标导航栏（发布空间 / 远程连接 / 工具集 / 设置），一键深浅主题切换
+            - **发布空间（通用解耦）**：先选空间进入发布中心、自由切换隔离环境；可视化灵活编排任意步骤（本地命令 / 打包归档 / SFTP 上传 / 远端脚本 / HTTP 探活 / 多服务发布），支持与 YAML 双向同步；内置空白、前端站点、Java、Docker Compose 与 ProKeeper 案例模板
+            - **远程连接（HexHub 风格）**：多标签并发 SSH 终端（xterm.js）+ 实时资源监控条 + 可视化 SFTP 文件浏览器（上传/下载/在线编辑/新建目录/重命名/删除）
+            - **工具集 & 本地局域网文件互传**：纯本地局域网大文件流式双向秒传（手机离线扫码直连 + 动态 PIN + 剪贴板文本速传），以及配置互转、Base64/JWT/哈希/强密码、Cron 与端口速查等效率小工具
+            - 纯 Rust + Tauri v2 单进程桌面软件，已开启 Ed25519 自动更新签名
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
@@ -127,10 +128,10 @@ jobs:
           releaseName: "发布台 DeployDeck v__VERSION__"
           releaseBody: |
             ## 发布台 · DeployDeck v__VERSION__
-            - 纯 Rust + Tauri v2 高性能单进程桌面软件
-            - 内置 ProKeeper Platform 官方空间模板（测试/生产环境强隔离、宿主机原生原子发布与秒级回滚）
-            - 支持自定义发布流程（可视化步骤 ↔ YAML 双向同步）、轻量服务器管家监控与应急 SSH 终端
-            - 预留 `/api/v1/*` 远程与移动端接入协议
+            - 全新 HexHub 风格极简布局：发布空间 / 远程连接 / 工具集 / 设置
+            - 通用步骤发布空间（支持多环境隔离与自由步骤编排）
+            - 多标签 SSH 终端 + SFTP 文件浏览器
+            - 工具集与局域网本地文件互传（离线二维码直连）
 
             > 提示：配置仓库 Secret `TAURI_SIGNING_PRIVATE_KEY` 后，后续版本将自动生成 `latest.json` 实现客户端内一键自动更新。
           releaseDraft: false

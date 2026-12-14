@@ -1,5 +1,6 @@
 # Dependencies & Build Artifacts
 node_modules/
+.pnpm-store/
 dist/
 build/
 target/

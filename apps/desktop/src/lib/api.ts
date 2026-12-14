@@ -17,7 +17,9 @@ import type {
   ServerCheckResult,
   ServerMetrics,
   Service,
+  SftpListResult,
   TaskSummary,
+  TransferStatus,
   Workflow,
   Workspace,
 } from "./types";
@@ -42,7 +44,7 @@ export async function initEngineConnection(): Promise<EngineConnectionInfo> {
     base_url: fallbackBase,
     ws_url: fallbackBase.replace(/^http/, "ws"),
     token: fallbackToken,
-    app_version: "0.1.0-web",
+    app_version: "0.2.0-web",
     platform: "browser",
     bound_addr: fallbackBase,
     remote_enabled: true,
@@ -98,6 +100,20 @@ export async function pickDirectory(title = "选择目录"): Promise<string | nu
 export async function pickFile(title = "选择文件"): Promise<string | null> {
   if (!isTauriEnv()) return null;
   const res = await openDialog({ directory: false, multiple: false, title });
+  return typeof res === "string" ? res : null;
+}
+
+export async function pickFiles(title = "选择一个或多个文件"): Promise<string[]> {
+  if (!isTauriEnv()) return [];
+  const res = await openDialog({ directory: false, multiple: true, title });
+  if (Array.isArray(res)) return res;
+  if (typeof res === "string") return [res];
+  return [];
+}
+
+export async function pickSavePath(defaultName: string, title = "选择保存位置"): Promise<string | null> {
+  if (!isTauriEnv()) return null;
+  const res = await saveDialog({ title, defaultPath: defaultName });
   return typeof res === "string" ? res : null;
 }
 
@@ -320,6 +336,16 @@ export const api = {
     }>("/api/v1/workspaces/import-prokeeper", {
       method: "POST",
       body: JSON.stringify({ repo_root, name }),
+    }),
+  createWorkspaceFromTemplate: (template_id: string, name: string, repo_root: string) =>
+    req<{
+      workspace: Workspace;
+      environments: Environment[];
+      services: Service[];
+      workflows: Workflow[];
+    }>("/api/v1/workspaces/from-template", {
+      method: "POST",
+      body: JSON.stringify({ template_id, name, repo_root }),
     }),
   listWorkflowTemplates: () => req<{ templates: Workflow[] }>("/api/v1/presets/workflows"),
 
@@ -549,6 +575,73 @@ export const api = {
     req<{ task: TaskSummary }>(`/api/v1/tasks/${encodeURIComponent(taskId)}/cancel`, {
       method: "POST",
     }),
+
+  // SFTP Remote File Explorer
+  sftpList: (serverId: string, path = ".") =>
+    req<SftpListResult>(
+      `/api/v1/servers/${encodeURIComponent(serverId)}/sftp/list?path=${encodeURIComponent(path)}`
+    ),
+  sftpRead: (serverId: string, path: string) =>
+    req<{ path: string; content: string }>(
+      `/api/v1/servers/${encodeURIComponent(serverId)}/sftp/read?path=${encodeURIComponent(path)}`
+    ),
+  sftpWrite: (serverId: string, path: string, content: string) =>
+    req<{ ok: boolean }>(`/api/v1/servers/${encodeURIComponent(serverId)}/sftp/write`, {
+      method: "POST",
+      body: JSON.stringify({ path, content }),
+    }),
+  sftpUpload: (serverId: string, local_path: string, remote_path: string, mode?: number) =>
+    req<{ ok: boolean }>(`/api/v1/servers/${encodeURIComponent(serverId)}/sftp/upload`, {
+      method: "POST",
+      body: JSON.stringify({ local_path, remote_path, mode }),
+    }),
+  sftpDownload: (serverId: string, remote_path: string, local_path: string) =>
+    req<{ ok: boolean; local_path: string; bytes: number }>(
+      `/api/v1/servers/${encodeURIComponent(serverId)}/sftp/download`,
+      {
+        method: "POST",
+        body: JSON.stringify({ remote_path, local_path }),
+      }
+    ),
+  sftpMkdir: (serverId: string, path: string) =>
+    req<{ ok: boolean }>(`/api/v1/servers/${encodeURIComponent(serverId)}/sftp/mkdir`, {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  sftpRemove: (serverId: string, path: string, is_dir: boolean) =>
+    req<{ ok: boolean }>(`/api/v1/servers/${encodeURIComponent(serverId)}/sftp/remove`, {
+      method: "POST",
+      body: JSON.stringify({ path, is_dir }),
+    }),
+  sftpRename: (serverId: string, old_path: string, new_path: string) =>
+    req<{ ok: boolean }>(`/api/v1/servers/${encodeURIComponent(serverId)}/sftp/rename`, {
+      method: "POST",
+      body: JSON.stringify({ old_path, new_path }),
+    }),
+
+  // LAN File Transfer Hub
+  transferStatus: () => req<TransferStatus>("/api/v1/transfer/status"),
+  transferStart: (body: { port?: number; receive_dir?: string; require_pin?: boolean }) =>
+    req<TransferStatus>("/api/v1/transfer/start", { method: "POST", body: JSON.stringify(body) }),
+  transferStop: () => req<TransferStatus>("/api/v1/transfer/stop", { method: "POST" }),
+  transferShare: (paths: string[]) =>
+    req<TransferStatus>("/api/v1/transfer/share", {
+      method: "POST",
+      body: JSON.stringify({ paths }),
+    }),
+  transferUnshare: (id: string) =>
+    req<TransferStatus>(`/api/v1/transfer/share/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  transferRemoveReceived: (id: string) =>
+    req<TransferStatus>(`/api/v1/transfer/received/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  transferAddClip: (text: string, sender = "本机桌面端") =>
+    req<TransferStatus>("/api/v1/transfer/clips", {
+      method: "POST",
+      body: JSON.stringify({ text, sender }),
+    }),
+  transferRemoveClip: (id: string) =>
+    req<TransferStatus>(`/api/v1/transfer/clips/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
 export function formatBytes(bytes: number): string {

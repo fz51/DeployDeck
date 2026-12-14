@@ -562,7 +562,7 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSettingsChanged, onT
           <div>
             <h3 className="text-sm font-semibold">自动更新与关于</h3>
             <p className="mt-0.5 text-muted">
-              当前版本 <strong className="font-mono text-sky-400">v{engineInfo?.app_version || "0.1.2"}</strong> · 平台 {engineInfo?.platform || "desktop"} · 更新源 GitHub Releases (fz51/DeployDeck)
+              当前版本 <strong className="font-mono text-sky-400">v{engineInfo?.app_version || "0.2.0"}</strong> · 平台 {engineInfo?.platform || "desktop"} · 更新源 GitHub Releases (fz51/DeployDeck)
             </p>
           </div>
           <button

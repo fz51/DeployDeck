@@ -2,16 +2,15 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { listen } from "@tauri-apps/api/event";
 import {
   Activity,
-  Archive,
   Command,
   Layers,
-  LayoutDashboard,
   Loader2,
+  Moon,
   Rocket,
-  Server as ServerIcon,
+  ScrollText,
   Settings,
-  ShieldAlert,
-  Sparkles,
+  Sun,
+  Terminal,
   Wrench,
 } from "lucide-react";
 import {
@@ -31,43 +30,50 @@ import type {
   Workflow,
   Workspace,
 } from "./lib/types";
-import { DashboardPage } from "./pages/DashboardPage";
-import { DeployPage } from "./pages/DeployPage";
-import { ServersPage } from "./pages/ServersPage";
-import { AssetsPage } from "./pages/AssetsPage";
-import { WorkspacesPage } from "./pages/WorkspacesPage";
-import { ExtensionsPage } from "./pages/ExtensionsPage";
+import { SpacesPage } from "./pages/SpacesPage";
+import { RemoteHubPage } from "./pages/RemoteHubPage";
+import { ToolkitPage } from "./pages/ToolkitPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TaskDrawer } from "./components/TaskDrawer";
-import { TerminalModal } from "./components/TerminalModal";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmDialog, type ConfirmDialogOptions } from "./components/ConfirmDialog";
 
-type NavKey =
-  | "dashboard"
-  | "deploy"
-  | "servers"
-  | "assets"
-  | "workspaces"
-  | "extensions"
-  | "settings";
+type MainSection = "spaces" | "remote" | "toolkit" | "settings";
 
-const NAV_ITEMS: Array<{ key: NavKey; label: string; icon: React.ComponentType<any> }> = [
-  { key: "dashboard", label: "概览大盘", icon: LayoutDashboard },
-  { key: "deploy", label: "发布中心", icon: Rocket },
-  { key: "servers", label: "服务器管家", icon: ServerIcon },
-  { key: "assets", label: "版本与包资产", icon: Archive },
-  { key: "workspaces", label: "空间与环境", icon: Layers },
-  { key: "extensions", label: "扩展箱", icon: Wrench },
-  { key: "settings", label: "软件设置", icon: Settings },
+const RAIL_ITEMS: Array<{
+  key: MainSection;
+  label: string;
+  title: string;
+  icon: React.ComponentType<any>;
+}> = [
+  {
+    key: "spaces",
+    label: "发布空间",
+    title: "发布空间与步骤编排中心",
+    icon: Layers,
+  },
+  {
+    key: "remote",
+    label: "远程连接",
+    title: "多标签 SSH 终端与 SFTP 文件浏览",
+    icon: Terminal,
+  },
+  {
+    key: "toolkit",
+    label: "工具集",
+    title: "本地局域网文件互传与开发运维小工具",
+    icon: Wrench,
+  },
 ];
 
 export default function App() {
   const [ready, setReady] = useState(false);
   const [initError, setInitError] = useState<string | null>(null);
-  const [appVersion, setAppVersion] = useState("0.1.2");
+  const [appVersion, setAppVersion] = useState("0.2.0");
 
-  const [activeTab, setActiveTab] = useState<NavKey>("dashboard");
+  const [section, setSection] = useState<MainSection>("spaces");
+  const [enteredWorkspace, setEnteredWorkspace] = useState(false);
+
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [activeWsId, setActiveWsId] = useState<string>(
     () => localStorage.getItem("dd_active_ws") || ""
@@ -82,9 +88,9 @@ export default function App() {
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [isDark, setIsDark] = useState(true);
 
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
-  const [terminalServer, setTerminalServer] = useState<Server | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [toast, setToast] = useState<{ msg: string; type: "ok" | "err" } | null>(null);
   const [updateBanner, setUpdateBanner] = useState<UpdateCheckStatus | null>(null);
@@ -121,15 +127,32 @@ export default function App() {
     if (theme === "light") {
       html.classList.remove("dark");
       html.classList.add("light");
+      setIsDark(false);
     } else if (theme === "system") {
       const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
       html.classList.toggle("dark", dark);
       html.classList.toggle("light", !dark);
+      setIsDark(dark);
     } else {
       html.classList.remove("light");
       html.classList.add("dark");
+      setIsDark(true);
     }
   }, []);
+
+  const toggleQuickTheme = async () => {
+    const nextTheme = isDark ? "light" : "dark";
+    applyTheme(nextTheme);
+    if (settings) {
+      const updated = { ...settings, theme: nextTheme };
+      setSettings(updated);
+      try {
+        await api.updateSettings(updated);
+      } catch {
+        // non-blocking
+      }
+    }
+  };
 
   const loadWorkspaceScoped = useCallback(async (wsId: string) => {
     const [envRes, svcRes, wfRes, taskRes] = await Promise.all([
@@ -193,7 +216,6 @@ export default function App() {
         await refreshAll();
         if (mounted) setReady(true);
 
-        // 自动静默检查软件更新
         const s = await api.getSettings();
         if (s.auto_check_updates && isTauriEnv()) {
           checkDesktopUpdate()
@@ -225,7 +247,7 @@ export default function App() {
     }
   }, [activeEnvId]);
 
-  // Cmd/Ctrl + K 全局快捷键
+  // Global Cmd/Ctrl + K shortcut
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -239,12 +261,12 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // 托盘“检查更新”事件监听
+  // Tray update event
   useEffect(() => {
     if (!isTauriEnv()) return;
     let unlisten: (() => void) | undefined;
     listen("tray-check-update", () => {
-      setActiveTab("settings");
+      setSection("settings");
       checkDesktopUpdate()
         .then((u) => {
           if (u.available) {
@@ -271,15 +293,21 @@ export default function App() {
     () => environments.find((e) => e.id === activeEnvId) || null,
     [environments, activeEnvId]
   );
-  const runningCount = useMemo(
-    () => tasks.filter((t) => t.status === "running").length,
+  const runningTasks = useMemo(
+    () => tasks.filter((t) => t.status === "running"),
     [tasks]
   );
+
+  const handleEnterWorkspace = useCallback((wsId: string) => {
+    setActiveWsId(wsId);
+    setEnteredWorkspace(true);
+    setSection("spaces");
+  }, []);
 
   if (initError) {
     return (
       <div className="flex h-screen items-center justify-center p-6">
-        <div className="surface-card max-w-md rounded-xl border border-rose-500/40 p-6 text-center space-y-3">
+        <div className="surface-card max-w-md rounded-2xl border border-rose-500/40 p-6 text-center space-y-3">
           <div className="text-base font-semibold text-rose-400">无法连接到 DeployDeck 内核引擎</div>
           <div className="text-xs text-muted font-mono">{initError}</div>
           <button
@@ -297,46 +325,57 @@ export default function App() {
     return (
       <div className="flex h-screen items-center justify-center gap-2.5 text-sm text-muted">
         <Loader2 className="h-5 w-5 animate-spin text-sky-400" />
-        正在启动 发布台 · DeployDeck 高性能内核...
+        正在启动 发布台 · DeployDeck v{appVersion}...
       </div>
     );
   }
 
   return (
     <div className="flex h-screen w-screen overflow-hidden">
-      {/* Sidebar */}
-      <aside className="surface-panel flex w-56 shrink-0 flex-col border-r">
-        <div className="flex items-center gap-2.5 border-b border-slate-800/80 px-4 py-3.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-sky-500 to-indigo-600 text-white shadow-md">
-            <Rocket className="h-4 w-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="font-bold text-sm tracking-tight">发布台</div>
-            <div className="font-mono text-[10px] text-muted">DeployDeck v{appVersion}</div>
-          </div>
-        </div>
+      {/* HexHub-Style Narrow Left Icon Rail */}
+      <aside className="surface-rail flex w-[74px] shrink-0 flex-col items-center border-r py-3 select-none">
+        {/* Brand Emblem */}
+        <button
+          title={`发布台 · DeployDeck v${appVersion}`}
+          onClick={() => {
+            setSection("spaces");
+            setEnteredWorkspace(false);
+          }}
+          className="mb-4 flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600 text-white shadow-md transition hover:scale-105 cursor-pointer"
+        >
+          <Rocket className="h-5 w-5" />
+        </button>
 
-        <nav className="flex-1 space-y-1 p-2.5 overflow-auto">
-          {NAV_ITEMS.map((item) => {
+        {/* Primary Menu Icons */}
+        <nav className="flex flex-1 flex-col items-center gap-2 w-full px-1.5">
+          {RAIL_ITEMS.map((item) => {
             const Icon = item.icon;
-            const active = activeTab === item.key;
+            const active = section === item.key;
             return (
               <button
                 key={item.key}
-                onClick={() => setActiveTab(item.key)}
-                className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition cursor-pointer ${
+                title={item.title}
+                onClick={() => {
+                  if (item.key === "spaces" && section === "spaces" && enteredWorkspace) {
+                    setEnteredWorkspace(false);
+                  } else {
+                    setSection(item.key);
+                  }
+                }}
+                className={`relative flex w-full flex-col items-center justify-center gap-1 rounded-xl py-2.5 text-[10px] font-medium transition cursor-pointer ${
                   active
-                    ? "bg-sky-500/15 text-sky-300 border border-sky-500/30"
-                    : "text-muted hover:bg-slate-800/50 hover:text-slate-100 border border-transparent"
+                    ? "bg-sky-500/15 text-sky-400 shadow-xs"
+                    : "text-muted hover:bg-slate-800/40 hover:text-slate-200"
                 }`}
               >
-                <span className="flex items-center gap-2.5">
-                  <Icon className="h-4 w-4" />
-                  {item.label}
-                </span>
-                {item.key === "deploy" && runningCount > 0 && (
-                  <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-sky-500 px-1 text-[10px] text-white">
-                    {runningCount}
+                {active && (
+                  <span className="absolute left-0 top-2.5 bottom-2.5 w-0.5 rounded-r bg-sky-400" />
+                )}
+                <Icon className="h-[19px] w-[19px]" />
+                <span className="leading-none">{item.label}</span>
+                {item.key === "spaces" && runningTasks.length > 0 && (
+                  <span className="absolute right-2 top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-sky-500 px-1 text-[9px] font-bold text-white">
+                    {runningTasks.length}
                   </span>
                 )}
               </button>
@@ -344,182 +383,131 @@ export default function App() {
           })}
         </nav>
 
-        {/* Bottom Running Task Indicator */}
-        <div className="border-t border-slate-800/80 p-3 text-[11px] space-y-2">
-          {runningCount > 0 && (
+        {/* Bottom Utility Actions */}
+        <div className="flex flex-col items-center gap-1.5 w-full px-1.5 pt-2 border-t border-slate-800/60">
+          {runningTasks.length > 0 ? (
             <button
-              onClick={() => {
-                const running = tasks.find((t) => t.status === "running");
-                if (running) setActiveTaskId(running.id);
-              }}
-              className="flex w-full items-center gap-2 rounded-lg bg-sky-500/15 px-2.5 py-2 text-sky-300 hover:bg-sky-500/25 cursor-pointer"
+              title={`有 ${runningTasks.length} 个任务执行中，点击查看实时日志`}
+              onClick={() => setActiveTaskId(runningTasks[0].id)}
+              className="flex w-full flex-col items-center gap-0.5 rounded-xl bg-sky-500/15 py-2 text-[10px] text-sky-400 hover:bg-sky-500/25 cursor-pointer"
             >
-              <Activity className="h-3.5 w-3.5 animate-pulse" />
-              <span className="truncate">有 {runningCount} 个任务执行中...</span>
+              <Activity className="h-4 w-4 animate-pulse" />
+              <span>执行中</span>
             </button>
-          )}
+          ) : tasks[0] ? (
+            <button
+              title="查看最近一次发布日志"
+              onClick={() => setActiveTaskId(tasks[0].id)}
+              className="flex h-9 w-9 items-center justify-center rounded-xl text-muted hover:bg-slate-800/50 hover:text-slate-200 cursor-pointer"
+            >
+              <ScrollText className="h-4 w-4" />
+            </button>
+          ) : null}
+
           <button
+            title="快捷命令面板 (⌘K)"
             onClick={() => setPaletteOpen(true)}
-            className="flex w-full items-center justify-between rounded-lg border border-slate-800 bg-slate-900/50 px-2.5 py-1.5 text-muted hover:text-slate-200 cursor-pointer"
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-muted hover:bg-slate-800/50 hover:text-slate-200 cursor-pointer"
           >
-            <span className="flex items-center gap-1.5">
-              <Command className="h-3 w-3" /> 快捷命令
-            </span>
-            <kbd className="font-mono text-[10px]">⌘K</kbd>
+            <Command className="h-4 w-4" />
           </button>
+
+          <button
+            title={isDark ? "切换浅色主题" : "切换深色主题"}
+            onClick={toggleQuickTheme}
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-muted hover:bg-slate-800/50 hover:text-slate-200 cursor-pointer"
+          >
+            {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </button>
+
+          <button
+            title="软件设置与自动更新"
+            onClick={() => setSection("settings")}
+            className={`relative flex w-full flex-col items-center justify-center gap-1 rounded-xl py-2 text-[10px] font-medium transition cursor-pointer ${
+              section === "settings"
+                ? "bg-sky-500/15 text-sky-400"
+                : "text-muted hover:bg-slate-800/40 hover:text-slate-200"
+            }`}
+          >
+            <Settings className="h-[18px] w-[18px]" />
+            <span className="leading-none">设置</span>
+            {updateBanner?.available && (
+              <span
+                title={`发现新版本 v${updateBanner.version}`}
+                className="absolute right-2.5 top-1.5 h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-slate-950"
+              />
+            )}
+          </button>
+
+          <div className="pt-0.5 font-mono text-[9px] text-muted opacity-70">v{appVersion}</div>
         </div>
       </aside>
 
-      {/* Main Column */}
-      <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
-        {/* Top Context Bar: Workspace + Environment Isolation */}
-        <header className="surface-panel flex items-center justify-between gap-3 border-b px-5 py-2.5">
-          <div className="flex flex-wrap items-center gap-2.5 text-xs">
-            <div className="flex items-center gap-1.5">
-              <span className="text-muted">空间</span>
-              <select
-                value={activeWsId}
-                onChange={(e) => setActiveWsId(e.target.value)}
-                className="rounded-lg border border-slate-700/80 bg-slate-900/70 px-2.5 py-1 text-xs font-medium outline-none focus:border-sky-500"
-              >
-                {workspaces.length === 0 && <option value="">（暂无空间）</option>}
-                {workspaces.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+      {/* Main Content Workspace */}
+      <main className="relative flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">
+        {/* Section 1: 发布空间 -> 发布中心 */}
+        <div
+          className={
+            section === "spaces"
+              ? "flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden"
+              : "hidden"
+          }
+        >
+          <SpacesPage
+            workspaces={workspaces}
+            activeWsId={activeWsId}
+            activeWorkspace={activeWorkspace}
+            environments={environments}
+            activeEnvId={activeEnvId}
+            activeEnvironment={activeEnvironment}
+            services={services}
+            servers={servers}
+            workflows={workflows}
+            tasks={tasks}
+            history={history}
+            enteredWorkspace={enteredWorkspace}
+            onEnterWorkspace={handleEnterWorkspace}
+            onExitWorkspace={() => setEnteredWorkspace(false)}
+            onSelectEnv={setActiveEnvId}
+            onRefreshAll={refreshAll}
+            onOpenTask={setActiveTaskId}
+            onGoRemote={() => setSection("remote")}
+            onConfirm={askConfirm}
+            onToast={showToast}
+          />
+        </div>
 
-            {environments.length > 0 && (
-              <div className="flex items-center gap-1.5">
-                <span className="text-muted">/ 环境</span>
-                <div className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900/60 p-0.5">
-                  {environments.map((env) => {
-                    const selected = env.id === activeEnvId;
-                    return (
-                      <button
-                        key={env.id}
-                        onClick={() => setActiveEnvId(env.id)}
-                        className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
-                          selected
-                            ? "bg-slate-800 text-white shadow-xs"
-                            : "text-muted hover:text-slate-200"
-                        }`}
-                      >
-                        <span
-                          className="h-2 w-2 rounded-full"
-                          style={{ backgroundColor: env.color }}
-                        />
-                        {env.name}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+        {/* Section 2: HexHub 风格远程连接（常驻挂载，切换菜单不断开 SSH 终端） */}
+        <div
+          className={
+            section === "remote"
+              ? "flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden"
+              : "hidden"
+          }
+        >
+          <RemoteHubPage
+            servers={servers}
+            settings={settings}
+            onRefreshAll={refreshAll}
+            onConfirm={askConfirm}
+            onToast={showToast}
+          />
+        </div>
 
-            {activeEnvironment?.protected && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-medium text-rose-300">
-                <ShieldAlert className="h-3 w-3" />
-                生产隔离保护中
-              </span>
-            )}
-          </div>
+        {/* Section 3: 工具集（常驻挂载，保持本地互传状态） */}
+        <div
+          className={
+            section === "toolkit"
+              ? "flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden"
+              : "hidden"
+          }
+        >
+          <ToolkitPage onToast={showToast} />
+        </div>
 
-          <div className="flex items-center gap-2">
-            {updateBanner?.available && (
-              <button
-                onClick={() => setActiveTab("settings")}
-                className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 px-3 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/30 cursor-pointer"
-              >
-                <Sparkles className="h-3 w-3" />
-                新版本 v{updateBanner.version} 可用
-              </button>
-            )}
-            {tasks[0] && (
-              <button
-                onClick={() => setActiveTaskId(tasks[0].id)}
-                className="rounded-lg border border-slate-700/80 px-2.5 py-1 text-xs text-muted hover:bg-slate-800 hover:text-slate-100 cursor-pointer"
-              >
-                最近任务日志
-              </button>
-            )}
-          </div>
-        </header>
-
-        {/* Page Viewport */}
-        <main className="flex-1 overflow-auto p-5">
-          {activeTab === "dashboard" && (
-            <DashboardPage
-              workspace={activeWorkspace}
-              environment={activeEnvironment}
-              workspaces={workspaces}
-              services={services}
-              servers={servers}
-              tasks={tasks}
-              history={history}
-              onRefreshAll={refreshAll}
-              onNavigate={(t) => setActiveTab(t as NavKey)}
-              onOpenTask={setActiveTaskId}
-              onOpenTerminal={setTerminalServer}
-              onToast={showToast}
-            />
-          )}
-          {activeTab === "deploy" && (
-            <DeployPage
-              workspace={activeWorkspace}
-              environment={activeEnvironment}
-              services={services}
-              servers={servers}
-              workflows={workflows}
-              onRefreshAll={refreshAll}
-              onOpenTask={setActiveTaskId}
-              onNavigate={(t) => setActiveTab(t as NavKey)}
-              onConfirm={askConfirm}
-              onToast={showToast}
-            />
-          )}
-          {activeTab === "servers" && (
-            <ServersPage
-              workspace={activeWorkspace}
-              environment={activeEnvironment}
-              services={services}
-              servers={servers}
-              settings={settings}
-              onRefreshAll={refreshAll}
-              onOpenTask={setActiveTaskId}
-              onOpenTerminal={setTerminalServer}
-              onConfirm={askConfirm}
-              onToast={showToast}
-            />
-          )}
-          {activeTab === "assets" && (
-            <AssetsPage
-              workspace={activeWorkspace}
-              environment={activeEnvironment}
-              services={services}
-              servers={servers}
-              onOpenTask={setActiveTaskId}
-              onConfirm={askConfirm}
-              onToast={showToast}
-            />
-          )}
-          {activeTab === "workspaces" && (
-            <WorkspacesPage
-              workspace={activeWorkspace}
-              workspaces={workspaces}
-              environments={environments}
-              services={services}
-              servers={servers}
-              onSelectWorkspace={(id) => setActiveWsId(id)}
-              onRefreshAll={refreshAll}
-              onConfirm={askConfirm}
-              onToast={showToast}
-            />
-          )}
-          {activeTab === "extensions" && <ExtensionsPage onToast={showToast} />}
-          {activeTab === "settings" && (
+        {/* Section 4: 软件设置 */}
+        {section === "settings" && (
+          <div className="flex-1 overflow-auto p-6">
             <SettingsPage
               settings={settings}
               onSettingsChanged={(next) => {
@@ -528,25 +516,18 @@ export default function App() {
               }}
               onToast={showToast}
             />
-          )}
-        </main>
-      </div>
+          </div>
+        )}
+      </main>
 
-      {/* Overlays */}
+      {/* Global Overlays */}
       <TaskDrawer
         taskId={activeTaskId}
         onClose={() => setActiveTaskId(null)}
         onTaskFinished={() => {
           if (activeWsId) loadWorkspaceScoped(activeWsId).catch(() => {});
         }}
-        onOpenToolchainCheck={() => setActiveTab("settings")}
-      />
-
-      <TerminalModal
-        server={terminalServer}
-        settings={settings}
-        onClose={() => setTerminalServer(null)}
-        onToast={showToast}
+        onOpenToolchainCheck={() => setSection("settings")}
       />
 
       <ConfirmDialog
@@ -561,17 +542,25 @@ export default function App() {
         onClose={() => setPaletteOpen(false)}
         workspaces={workspaces}
         environments={environments}
-        onNavigate={(tab) => setActiveTab(tab as NavKey)}
-        onSelectWorkspace={(id) => setActiveWsId(id)}
-        onSelectEnv={(id) => setActiveEnvId(id)}
-        onCheckUpdate={() => setActiveTab("settings")}
+        onNavigate={(tab) => {
+          if (tab === "spaces" || tab === "remote" || tab === "toolkit" || tab === "settings") {
+            setSection(tab);
+          }
+        }}
+        onSelectWorkspace={handleEnterWorkspace}
+        onSelectEnv={(id) => {
+          setActiveEnvId(id);
+          setEnteredWorkspace(true);
+          setSection("spaces");
+        }}
+        onCheckUpdate={() => setSection("settings")}
       />
 
       {toast && (
         <div
           className={`fixed bottom-5 right-5 z-50 rounded-xl border px-4 py-2.5 text-xs font-medium shadow-2xl ${
             toast.type === "err"
-              ? "border-rose-500/50 bg-rose-950/90 text-rose-200"
+              ? "border-rose-500/50 bg-rose-950/95 text-rose-200"
               : "border-emerald-500/50 bg-slate-900/95 text-emerald-300"
           }`}
         >
