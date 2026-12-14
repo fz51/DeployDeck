@@ -421,58 +421,116 @@ impl SshRunner {
     }
 }
 
-async fn authenticate(handle: &mut Handle<ClientHandler>, srv: &Server) -> CoreResult<()> {
-    let mut last_err = String::new();
+async fn try_password_or_kbd_auth(
+    handle: &mut Handle<ClientHandler>,
+    user: &str,
+    pw: &str,
+) -> Result<bool, String> {
+    match handle.authenticate_password(user, pw).await {
+        Ok(auth) if auth.success() => return Ok(true),
+        Ok(_) => {}
+        Err(e) => return Err(format!("密码认证失败: {e}")),
+    }
 
-    // 1. 尝试私钥认证
-    if srv.auth_type == "key" || !srv.key_path.trim().is_empty() {
-        let candidate_path = if !srv.key_path.trim().is_empty() {
-            Some(expand_home(&srv.key_path))
-        } else {
-            ["~/.ssh/id_ed25519", "~/.ssh/id_rsa"]
-                .iter()
-                .map(|p| expand_home(p))
-                .find(|p| p.is_file())
-        };
-
-        if let Some(kp) = candidate_path {
-            match load_secret_key(&kp, srv.key_passphrase.as_deref()) {
-                Ok(secret_key) => {
-                    let hash_alg = handle
-                        .best_supported_rsa_hash()
-                        .await
-                        .ok()
-                        .flatten()
-                        .flatten();
-                    let auth = handle
-                        .authenticate_publickey(
-                            &srv.user,
-                            PrivateKeyWithHashAlg::new(Arc::new(secret_key), hash_alg),
-                        )
-                        .await
-                        .map_err(|e| CoreError::Ssh(format!("公钥认证失败: {e}")))?;
-                    if auth.success() {
-                        return Ok(());
+    // 许多云主机默认启用 keyboard-interactive 而非直接 password
+    match handle
+        .authenticate_keyboard_interactive_start(user, None::<String>)
+        .await
+    {
+        Ok(mut resp) => {
+            for _ in 0..4 {
+                match resp {
+                    russh::client::KeyboardInteractiveAuthResponse::Success => return Ok(true),
+                    russh::client::KeyboardInteractiveAuthResponse::Failure { .. } => {
+                        return Ok(false)
                     }
-                    last_err = format!("服务器拒绝私钥 ({})", kp.display());
+                    russh::client::KeyboardInteractiveAuthResponse::InfoRequest {
+                        prompts, ..
+                    } => {
+                        let answers = vec![pw.to_string(); prompts.len()];
+                        match handle
+                            .authenticate_keyboard_interactive_respond(answers)
+                            .await
+                        {
+                            Ok(next) => resp = next,
+                            Err(e) => return Err(format!("交互式密码认证失败: {e}")),
+                        }
+                    }
                 }
-                Err(e) => {
-                    last_err = format!("读取或解析私钥失败 ({}): {e}", kp.display());
+            }
+            Ok(false)
+        }
+        Err(_) => Ok(false),
+    }
+}
+
+async fn try_key_auth(handle: &mut Handle<ClientHandler>, srv: &Server) -> Result<bool, String> {
+    let candidate_path = if !srv.key_path.trim().is_empty() {
+        Some(expand_home(&srv.key_path))
+    } else {
+        ["~/.ssh/id_ed25519", "~/.ssh/id_rsa"]
+            .iter()
+            .map(|p| expand_home(p))
+            .find(|p| p.is_file())
+    };
+    let Some(kp) = candidate_path else {
+        return Err("未找到可用的 SSH 私钥文件".into());
+    };
+    let secret_key = load_secret_key(&kp, srv.key_passphrase.as_deref())
+        .map_err(|e| format!("读取或解析私钥失败 ({}): {e}", kp.display()))?;
+    let hash_alg = handle
+        .best_supported_rsa_hash()
+        .await
+        .ok()
+        .flatten()
+        .flatten();
+    let auth = handle
+        .authenticate_publickey(
+            &srv.user,
+            PrivateKeyWithHashAlg::new(Arc::new(secret_key), hash_alg),
+        )
+        .await
+        .map_err(|e| format!("公钥认证失败: {e}"))?;
+    if auth.success() {
+        Ok(true)
+    } else {
+        Err(format!("服务器拒绝私钥 ({})", kp.display()))
+    }
+}
+
+async fn authenticate(handle: &mut Handle<ClientHandler>, srv: &Server) -> CoreResult<()> {
+    let mut last_err: String;
+    let has_pw = srv
+        .password
+        .as_deref()
+        .filter(|p| !p.is_empty())
+        .is_some();
+
+    if srv.auth_type == "password" {
+        if let Some(pw) = srv.password.as_deref().filter(|p| !p.is_empty()) {
+            match try_password_or_kbd_auth(handle, &srv.user, pw).await {
+                Ok(true) => return Ok(()),
+                Ok(false) => last_err = "密码认证被服务器拒绝（请检查用户名与密码）".into(),
+                Err(e) => last_err = e,
+            }
+        } else {
+            last_err = "当前主机配置为密码认证，但未保存密码".into();
+        }
+    } else {
+        match try_key_auth(handle, srv).await {
+            Ok(true) => return Ok(()),
+            Ok(false) => last_err = "公钥认证未通过".into(),
+            Err(e) => last_err = e,
+        }
+        if has_pw {
+            if let Some(pw) = srv.password.as_deref().filter(|p| !p.is_empty()) {
+                match try_password_or_kbd_auth(handle, &srv.user, pw).await {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => last_err = format!("{last_err}；密码回退亦被拒绝"),
+                    Err(e) => last_err = format!("{last_err}；{e}"),
                 }
             }
         }
-    }
-
-    // 2. 尝试密码认证
-    if let Some(pw) = srv.password.as_deref().filter(|p| !p.is_empty()) {
-        let auth = handle
-            .authenticate_password(&srv.user, pw)
-            .await
-            .map_err(|e| CoreError::Ssh(format!("密码认证失败: {e}")))?;
-        if auth.success() {
-            return Ok(());
-        }
-        last_err = "密码认证被服务器拒绝".into();
     }
 
     if last_err.is_empty() {

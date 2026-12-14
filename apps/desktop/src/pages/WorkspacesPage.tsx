@@ -8,8 +8,10 @@ import {
   Rocket,
   Shield,
   Trash2,
+  X,
 } from "lucide-react";
 import { api, pickDirectory } from "../lib/api";
+import type { ConfirmDialogOptions } from "../components/ConfirmDialog";
 import type { Environment, Server, Service, Workspace } from "../lib/types";
 
 interface Props {
@@ -20,6 +22,7 @@ interface Props {
   servers: Server[];
   onSelectWorkspace: (id: string) => void;
   onRefreshAll: () => Promise<void>;
+  onConfirm: (opts: ConfirmDialogOptions) => Promise<boolean>;
   onToast: (msg: string, type?: "ok" | "err") => void;
 }
 
@@ -31,6 +34,7 @@ export const WorkspacesPage: React.FC<Props> = ({
   servers,
   onSelectWorkspace,
   onRefreshAll,
+  onConfirm,
   onToast,
 }) => {
   // Workspace modal
@@ -231,10 +235,20 @@ export const WorkspacesPage: React.FC<Props> = ({
                     <button
                       onClick={async (e) => {
                         e.stopPropagation();
-                        if (!confirm(`确认删除工作空间「${ws.name}」及其所有环境和服务？`)) return;
-                        await api.deleteWorkspace(ws.id);
-                        await onRefreshAll();
-                        onToast("工作空间已删除");
+                        const ok = await onConfirm({
+                          title: "删除工作空间",
+                          message: `确认删除工作空间「${ws.name}」及其所有隔离环境、服务清单与自定义流程？`,
+                          confirmLabel: "确认删除",
+                          danger: true,
+                        });
+                        if (!ok) return;
+                        try {
+                          await api.deleteWorkspace(ws.id);
+                          await onRefreshAll();
+                          onToast("工作空间已删除");
+                        } catch (err: any) {
+                          onToast(err.message, "err");
+                        }
                       }}
                       className="rounded p-1 text-rose-400 hover:bg-rose-500/15 cursor-pointer"
                     >
@@ -301,10 +315,20 @@ export const WorkspacesPage: React.FC<Props> = ({
                     </button>
                     <button
                       onClick={async () => {
-                        if (!confirm(`确认删除环境「${env.name}」？`)) return;
-                        await api.deleteEnvironment(env.id);
-                        await onRefreshAll();
-                        onToast("环境已删除");
+                        const ok = await onConfirm({
+                          title: "删除隔离环境",
+                          message: `确认删除环境「${env.name}」？（不会删除主机池里的服务器节点）`,
+                          confirmLabel: "确认删除",
+                          danger: true,
+                        });
+                        if (!ok) return;
+                        try {
+                          await api.deleteEnvironment(env.id);
+                          await onRefreshAll();
+                          onToast("环境已删除");
+                        } catch (err: any) {
+                          onToast(err.message, "err");
+                        }
                       }}
                       className="rounded p-1 text-rose-400 hover:bg-rose-500/15 cursor-pointer"
                     >
@@ -382,10 +406,20 @@ export const WorkspacesPage: React.FC<Props> = ({
                       </button>
                       <button
                         onClick={async () => {
-                          if (!confirm(`确认删除服务 ${s.id}？`)) return;
-                          await api.deleteService(workspace.id, s.id);
-                          await onRefreshAll();
-                          onToast("服务已删除");
+                          const ok = await onConfirm({
+                            title: "删除服务定义",
+                            message: `确认从空间清单中移除服务「${s.id}」(${s.name})？`,
+                            confirmLabel: "确认删除",
+                            danger: true,
+                          });
+                          if (!ok) return;
+                          try {
+                            await api.deleteService(workspace.id, s.id);
+                            await onRefreshAll();
+                            onToast("服务已删除");
+                          } catch (err: any) {
+                            onToast(err.message, "err");
+                          }
                         }}
                         className="rounded p-1 text-rose-400 hover:bg-rose-500/15 cursor-pointer"
                       >
@@ -402,9 +436,23 @@ export const WorkspacesPage: React.FC<Props> = ({
 
       {/* Import ProKeeper Modal */}
       {importModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
-          <div className="surface-card w-full max-w-lg rounded-xl border border-slate-700 p-5 text-xs space-y-3">
-            <h3 className="text-sm font-semibold">一键导入 ProKeeper Platform 官方空间</h3>
+        <div
+          onClick={() => setImportModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="surface-card w-full max-w-lg rounded-xl border border-slate-700 p-5 text-xs space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">一键导入 ProKeeper Platform 官方空间</h3>
+              <button
+                onClick={() => setImportModal(false)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
             <div>
               <label className="mb-1 block text-muted">空间名称</label>
               <input
@@ -463,9 +511,23 @@ export const WorkspacesPage: React.FC<Props> = ({
 
       {/* Workspace Modal */}
       {wsModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
-          <div className="surface-card w-full max-w-lg rounded-xl border border-slate-700 p-5 text-xs space-y-3">
-            <h3 className="text-sm font-semibold">{wsIsEdit ? "编辑工作空间" : "新建工作空间"}</h3>
+        <div
+          onClick={() => setWsModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="surface-card w-full max-w-lg rounded-xl border border-slate-700 p-5 text-xs space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">{wsIsEdit ? "编辑工作空间" : "新建工作空间"}</h3>
+              <button
+                onClick={() => setWsModal(false)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
             <div>
               <label className="mb-1 block text-muted">空间名称 *</label>
               <input
@@ -523,9 +585,23 @@ export const WorkspacesPage: React.FC<Props> = ({
 
       {/* Environment Modal */}
       {envModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
-          <div className="surface-card max-h-[90vh] w-full max-w-xl overflow-auto rounded-xl border border-slate-700 p-5 text-xs space-y-3">
-            <h3 className="text-sm font-semibold">{envIsEdit ? "编辑隔离环境" : "新增隔离环境"}</h3>
+        <div
+          onClick={() => setEnvModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="surface-card max-h-[90vh] w-full max-w-xl overflow-auto rounded-xl border border-slate-700 p-5 text-xs space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">{envIsEdit ? "编辑隔离环境" : "新增隔离环境"}</h3>
+              <button
+                onClick={() => setEnvModal(false)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="mb-1 block text-muted">环境名称 *</label>
@@ -685,9 +761,23 @@ export const WorkspacesPage: React.FC<Props> = ({
 
       {/* Service Modal */}
       {svcModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
-          <div className="surface-card max-h-[90vh] w-full max-w-xl overflow-auto rounded-xl border border-slate-700 p-5 text-xs space-y-3">
-            <h3 className="text-sm font-semibold">{svcIsEdit ? "编辑交付服务" : "新增交付服务"}</h3>
+        <div
+          onClick={() => setSvcModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="surface-card max-h-[90vh] w-full max-w-xl overflow-auto rounded-xl border border-slate-700 p-5 text-xs space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">{svcIsEdit ? "编辑交付服务" : "新增交付服务"}</h3>
+              <button
+                onClick={() => setSvcModal(false)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="mb-1 block text-muted">服务 ID *</label>

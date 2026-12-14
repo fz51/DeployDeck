@@ -25,8 +25,17 @@ export const ConfirmProdModal: React.FC<Props> = ({
   const matched = typed.trim() === envName.trim();
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
-      <div className="surface-card w-full max-w-md rounded-xl border border-rose-500/40 p-5 shadow-2xl">
+    <div
+      onClick={() => {
+        setTyped("");
+        onCancel();
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="surface-card w-full max-w-md rounded-xl border border-rose-500/40 p-5 shadow-2xl"
+      >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-rose-500/15 text-rose-400">

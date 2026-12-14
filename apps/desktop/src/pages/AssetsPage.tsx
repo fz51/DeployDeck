@@ -8,6 +8,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { api, formatBytes, revealPathInOs } from "../lib/api";
+import type { ConfirmDialogOptions } from "../components/ConfirmDialog";
 import type {
   Environment,
   LocalPackagesList,
@@ -23,6 +24,7 @@ interface Props {
   services: Service[];
   servers: Server[];
   onOpenTask: (taskId: string) => void;
+  onConfirm: (opts: ConfirmDialogOptions) => Promise<boolean>;
   onToast: (msg: string, type?: "ok" | "err") => void;
 }
 
@@ -32,6 +34,7 @@ export const AssetsPage: React.FC<Props> = ({
   services,
   servers,
   onOpenTask,
+  onConfirm,
   onToast,
 }) => {
   const [subTab, setSubTab] = useState<"remote" | "local">("remote");
@@ -92,7 +95,13 @@ export const AssetsPage: React.FC<Props> = ({
 
   const handleRollbackVersion = async (targetVersion: string) => {
     if (!serverId || !serviceId) return;
-    if (!confirm(`确认将 ${serviceId} 原子回滚到历史版本 ${targetVersion}？`)) return;
+    const ok = await onConfirm({
+      title: "确认原子回滚",
+      message: `确认将服务「${serviceId}」原子回滚至历史版本 ${targetVersion}？`,
+      confirmLabel: "立即回滚",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       const res = await api.launchAction({
         workspace_id: workspace?.id,
@@ -110,7 +119,13 @@ export const AssetsPage: React.FC<Props> = ({
 
   const handleDeleteRemoteVer = async (ver: string) => {
     if (!serverId || !serviceId) return;
-    if (!confirm(`确认删除远端历史版本 ${ver} 及其对应归档包？`)) return;
+    const ok = await onConfirm({
+      title: "删除远端历史版本",
+      message: `确认删除远端历史版本 ${ver} 及其对应归档包？（无法恢复）`,
+      confirmLabel: "确认删除",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       const res = await api.deleteRemoteReleases(serverId, serviceId, {
         env_id: environment?.id,
@@ -127,7 +142,13 @@ export const AssetsPage: React.FC<Props> = ({
 
   const handlePruneRemoteAll = async () => {
     if (!serverId) return;
-    if (!confirm(`确认在目标主机上批量瘦身，每个服务仅保留最新 ${keepCount} 个版本？`)) return;
+    const ok = await onConfirm({
+      title: "全机历史版本瘦身",
+      message: `确认在目标主机上批量清理旧版本，每个服务仅保留最新 ${keepCount} 个版本？`,
+      confirmLabel: "开始清理",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       const res = await api.pruneRemoteReleases(serverId, {
         env_id: environment?.id,
@@ -322,14 +343,24 @@ export const AssetsPage: React.FC<Props> = ({
               )}
               <button
                 onClick={async () => {
-                  if (!confirm(`每个服务仅保留最新 ${keepCount} 个本地离线包？`)) return;
-                  const res = await api.pruneLocalPackages(keepCount, workspace?.id);
-                  onToast(
-                    `清理完成：删除 ${res.deleted?.length || 0} 个包，释放 ${formatBytes(
-                      res.freed_bytes || 0
-                    )}`
-                  );
-                  await loadLocalPackages();
+                  const ok = await onConfirm({
+                    title: "清理本地离线包",
+                    message: `确认每个服务仅保留最新 ${keepCount} 个本地离线包，删除其余旧包？`,
+                    confirmLabel: "确认清理",
+                    danger: true,
+                  });
+                  if (!ok) return;
+                  try {
+                    const res = await api.pruneLocalPackages(keepCount, workspace?.id);
+                    onToast(
+                      `清理完成：删除 ${res.deleted?.length || 0} 个包，释放 ${formatBytes(
+                        res.freed_bytes || 0
+                      )}`
+                    );
+                    await loadLocalPackages();
+                  } catch (e: any) {
+                    onToast(e.message, "err");
+                  }
                 }}
                 className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
               >

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { Clock, Copy, FileJson2, Gauge, Wrench } from "lucide-react";
+import { copyToClipboard } from "../lib/api";
 
 interface Props {
   onToast: (msg: string, type?: "ok" | "err") => void;
@@ -124,8 +125,8 @@ export const ExtensionsPage: React.FC<Props> = ({ onToast }) => {
             {output && (
               <button
                 onClick={async () => {
-                  await navigator.clipboard.writeText(output);
-                  onToast("已复制结果");
+                  const ok = await copyToClipboard(output);
+                  onToast(ok ? "已复制结果" : "复制失败", ok ? "ok" : "err");
                 }}
                 className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 hover:bg-slate-800 cursor-pointer"
               >

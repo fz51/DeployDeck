@@ -3,22 +3,30 @@ import {
   CheckCircle2,
   Copy,
   Loader2,
+  Minimize2,
   Search,
+  Settings,
   Square,
   Terminal,
   X,
   XCircle,
 } from "lucide-react";
-import { api, subscribeTaskStream } from "../lib/api";
+import { api, copyToClipboard, subscribeTaskStream } from "../lib/api";
 import type { TaskSummary } from "../lib/types";
 
 interface Props {
   taskId: string | null;
   onClose: () => void;
   onTaskFinished?: (task: TaskSummary) => void;
+  onOpenToolchainCheck?: () => void;
 }
 
-export const TaskDrawer: React.FC<Props> = ({ taskId, onClose, onTaskFinished }) => {
+export const TaskDrawer: React.FC<Props> = ({
+  taskId,
+  onClose,
+  onTaskFinished,
+  onOpenToolchainCheck,
+}) => {
   const [task, setTask] = useState<TaskSummary | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
   const [filter, setFilter] = useState("");
@@ -39,7 +47,6 @@ export const TaskDrawer: React.FC<Props> = ({ taskId, onClose, onTaskFinished })
         onTaskFinished?.(payload.task);
       },
       onError: () => {
-        // 断线兜底拉一次快照
         api
           .getTask(taskId)
           .then((snap) => {
@@ -53,6 +60,18 @@ export const TaskDrawer: React.FC<Props> = ({ taskId, onClose, onTaskFinished })
   }, [taskId]);
 
   useEffect(() => {
+    if (!taskId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [taskId, onClose]);
+
+  useEffect(() => {
     if (autoScroll) {
       logEndRef.current?.scrollIntoView({ behavior: "auto" });
     }
@@ -64,6 +83,11 @@ export const TaskDrawer: React.FC<Props> = ({ taskId, onClose, onTaskFinished })
     ? logs.filter((l) => l.toLowerCase().includes(filter.trim().toLowerCase()))
     : logs;
 
+  const hasCmdNotFound =
+    task?.status === "failed" &&
+    (logs.some((l) => l.includes("command not found") || l.includes("not recognized")) ||
+      (task.error || "").includes("command not found"));
+
   const handleCancel = async () => {
     if (!task || task.status !== "running") return;
     try {
@@ -72,9 +96,11 @@ export const TaskDrawer: React.FC<Props> = ({ taskId, onClose, onTaskFinished })
   };
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(logs.join("\n"));
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1600);
+    const ok = await copyToClipboard(logs.join("\n"));
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    }
   };
 
   const colorizeLine = (line: string) => {
@@ -94,10 +120,16 @@ export const TaskDrawer: React.FC<Props> = ({ taskId, onClose, onTaskFinished })
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[2px]">
-      <div className="surface-panel flex h-full w-full max-w-3xl flex-col border-l shadow-2xl">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex justify-end bg-black/35 backdrop-blur-[1px]"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="surface-panel flex h-full w-full max-w-2xl flex-col border-l shadow-2xl"
+      >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-800/80 px-5 py-3.5">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 px-5 py-3.5">
           <div className="flex items-center gap-3 min-w-0">
             {task?.status === "running" && (
               <Loader2 className="h-5 w-5 shrink-0 animate-spin text-sky-400" />
@@ -114,19 +146,19 @@ export const TaskDrawer: React.FC<Props> = ({ taskId, onClose, onTaskFinished })
                 {task?.title || `任务 ${taskId}`}
               </div>
               <div className="text-xs text-muted truncate">
-                {task?.stage || "连接实时日志流..."} · {logs.length} 行日志
+                {task?.stage || "连接实时日志流..."} · {logs.length} 行日志 · 点击空白处或按 ESC 收起
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {task?.status === "running" && (
               <button
                 onClick={handleCancel}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500/15 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/25 cursor-pointer"
               >
                 <Square className="h-3.5 w-3.5" />
-                中止任务
+                中止
               </button>
             )}
             <button
@@ -134,13 +166,23 @@ export const TaskDrawer: React.FC<Props> = ({ taskId, onClose, onTaskFinished })
               className="inline-flex items-center gap-1 rounded-lg border border-slate-700/70 px-2.5 py-1.5 text-xs hover:bg-slate-800 cursor-pointer"
             >
               <Copy className="h-3.5 w-3.5" />
-              {copied ? "已复制" : "复制日志"}
+              {copied ? "已复制" : "复制"}
             </button>
             <button
               onClick={onClose}
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/70 px-2.5 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700 cursor-pointer"
             >
-              <X className="h-4 w-4" />
+              {task?.status === "running" ? (
+                <>
+                  <Minimize2 className="h-3.5 w-3.5" />
+                  后台运行
+                </>
+              ) : (
+                <>
+                  <X className="h-3.5 w-3.5" />
+                  关闭
+                </>
+              )}
             </button>
           </div>
         </div>
@@ -168,8 +210,23 @@ export const TaskDrawer: React.FC<Props> = ({ taskId, onClose, onTaskFinished })
               />
             </div>
             {task.error && (
-              <div className="mt-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-                {task.error}
+              <div className="mt-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300 space-y-1.5">
+                <div>{task.error}</div>
+                {hasCmdNotFound && onOpenToolchainCheck && (
+                  <div className="flex items-center justify-between gap-2 border-t border-rose-500/20 pt-1.5 text-[11px] text-amber-200">
+                    <span>检测到本机构建命令缺失（如 pnpm / mvn / node），可前往自检本机 PATH：</span>
+                    <button
+                      onClick={() => {
+                        onClose();
+                        onOpenToolchainCheck();
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 text-amber-200 hover:bg-amber-500/30 cursor-pointer"
+                    >
+                      <Settings className="h-3 w-3" />
+                      检查本机工具链
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>

@@ -252,6 +252,16 @@ fn reveal_path_in_os(path: String) -> Result<(), String> {
     Ok(())
 }
 
+/// 将文本内容保存到用户通过系统保存框选择的路径（替代 WKWebView 不支持的 Blob <a download>）
+#[tauri::command]
+fn save_text_file(path: String, content: String) -> Result<(), String> {
+    let target = deploydeck_core::store::expand_home(&path);
+    if let Some(parent) = target.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&target, content.as_bytes()).map_err(|e| format!("写入文件失败: {e}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = tracing_subscriber::fmt()
@@ -382,7 +392,8 @@ pub fn run() {
             get_engine_info,
             reload_embedded_server,
             open_external_terminal,
-            reveal_path_in_os
+            reveal_path_in_os,
+            save_text_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running DeployDeck desktop application");

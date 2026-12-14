@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { check as checkTauriUpdate } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import type {
@@ -9,6 +9,7 @@ import type {
   Environment,
   HistoryEntry,
   LocalPackagesList,
+  LocalToolchainReport,
   PairingInfo,
   RemoteReleasesResponse,
   RemoteStatusResponse,
@@ -98,6 +99,58 @@ export async function pickFile(title = "选择文件"): Promise<string | null> {
   if (!isTauriEnv()) return null;
   const res = await openDialog({ directory: false, multiple: false, title });
   return typeof res === "string" ? res : null;
+}
+
+/** 兼容 macOS Tauri WKWebView 与浏览器的安全剪贴板复制 */
+export async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+/** 通过系统保存框导出文本文件（解决 WKWebView 不支持 Blob <a download> 的问题） */
+export async function saveTextFileWithDialog(
+  defaultFilename: string,
+  content: string,
+  title = "保存导出文件"
+): Promise<boolean> {
+  if (isTauriEnv()) {
+    const targetPath = await saveDialog({
+      title,
+      defaultPath: defaultFilename,
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    });
+    if (!targetPath) return false;
+    await invoke("save_text_file", { path: targetPath, content });
+    return true;
+  }
+  const blob = new Blob([content], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = defaultFilename;
+  a.click();
+  URL.revokeObjectURL(url);
+  return true;
 }
 
 export interface UpdateCheckStatus {
@@ -232,12 +285,16 @@ export function subscribeTaskStream(
 }
 
 export const api = {
-  // Settings & Pairing
+  // Settings, Toolchain & Pairing
   getSettings: () => req<AppSettings>("/api/v1/settings"),
   updateSettings: (body: AppSettings) =>
     req<AppSettings>("/api/v1/settings", { method: "PUT", body: JSON.stringify(body) }),
   rotateToken: () => req<{ token: string }>("/api/v1/settings/rotate-token", { method: "POST" }),
   getPairingInfo: () => req<PairingInfo>("/api/v1/mobile/pairing-info"),
+  getToolchain: (refresh = false) =>
+    req<{ toolchain: LocalToolchainReport | null }>(
+      `/api/v1/system/toolchain${refresh ? "?refresh=true" : ""}`
+    ),
   exportBackup: (includeSecrets = false) =>
     req<any>(`/api/v1/backup/export?include_secrets=${includeSecrets ? "true" : "false"}`),
   importBackup: (bundle: any) =>

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   Activity,
@@ -41,6 +41,7 @@ import { SettingsPage } from "./pages/SettingsPage";
 import { TaskDrawer } from "./components/TaskDrawer";
 import { TerminalModal } from "./components/TerminalModal";
 import { CommandPalette } from "./components/CommandPalette";
+import { ConfirmDialog, type ConfirmDialogOptions } from "./components/ConfirmDialog";
 
 type NavKey =
   | "dashboard"
@@ -64,7 +65,7 @@ const NAV_ITEMS: Array<{ key: NavKey; label: string; icon: React.ComponentType<a
 export default function App() {
   const [ready, setReady] = useState(false);
   const [initError, setInitError] = useState<string | null>(null);
-  const [appVersion, setAppVersion] = useState("0.1.0");
+  const [appVersion, setAppVersion] = useState("0.1.1");
 
   const [activeTab, setActiveTab] = useState<NavKey>("dashboard");
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
@@ -87,6 +88,26 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [toast, setToast] = useState<{ msg: string; type: "ok" | "err" } | null>(null);
   const [updateBanner, setUpdateBanner] = useState<UpdateCheckStatus | null>(null);
+
+  const [confirmState, setConfirmState] = useState<{
+    open: boolean;
+    options: ConfirmDialogOptions | null;
+  }>({ open: false, options: null });
+  const confirmResolverRef = useRef<((ok: boolean) => void) | null>(null);
+
+  const askConfirm = useCallback((options: ConfirmDialogOptions): Promise<boolean> => {
+    return new Promise((resolve) => {
+      confirmResolverRef.current = resolve;
+      setConfirmState({ open: true, options });
+    });
+  }, []);
+
+  const settleConfirm = useCallback((ok: boolean) => {
+    setConfirmState({ open: false, options: null });
+    const fn = confirmResolverRef.current;
+    confirmResolverRef.current = null;
+    fn?.(ok);
+  }, []);
 
   const showToast = useCallback((msg: string, type: "ok" | "err" = "ok") => {
     setToast({ msg, type });
@@ -454,6 +475,8 @@ export default function App() {
               workflows={workflows}
               onRefreshAll={refreshAll}
               onOpenTask={setActiveTaskId}
+              onNavigate={(t) => setActiveTab(t as NavKey)}
+              onConfirm={askConfirm}
               onToast={showToast}
             />
           )}
@@ -467,6 +490,7 @@ export default function App() {
               onRefreshAll={refreshAll}
               onOpenTask={setActiveTaskId}
               onOpenTerminal={setTerminalServer}
+              onConfirm={askConfirm}
               onToast={showToast}
             />
           )}
@@ -477,6 +501,7 @@ export default function App() {
               services={services}
               servers={servers}
               onOpenTask={setActiveTaskId}
+              onConfirm={askConfirm}
               onToast={showToast}
             />
           )}
@@ -489,6 +514,7 @@ export default function App() {
               servers={servers}
               onSelectWorkspace={(id) => setActiveWsId(id)}
               onRefreshAll={refreshAll}
+              onConfirm={askConfirm}
               onToast={showToast}
             />
           )}
@@ -513,12 +539,21 @@ export default function App() {
         onTaskFinished={() => {
           if (activeWsId) loadWorkspaceScoped(activeWsId).catch(() => {});
         }}
+        onOpenToolchainCheck={() => setActiveTab("settings")}
       />
 
       <TerminalModal
         server={terminalServer}
         settings={settings}
         onClose={() => setTerminalServer(null)}
+        onToast={showToast}
+      />
+
+      <ConfirmDialog
+        open={confirmState.open}
+        options={confirmState.options}
+        onConfirm={() => settleConfirm(true)}
+        onCancel={() => settleConfirm(false)}
       />
 
       <CommandPalette

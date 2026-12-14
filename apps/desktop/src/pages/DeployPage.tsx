@@ -19,8 +19,10 @@ import {
   Square,
   Trash2,
   Wrench,
+  X,
 } from "lucide-react";
-import { api } from "../lib/api";
+import { api, copyToClipboard } from "../lib/api";
+import type { ConfirmDialogOptions } from "../components/ConfirmDialog";
 import type {
   DeployPreview,
   Environment,
@@ -41,6 +43,8 @@ interface Props {
   workflows: Workflow[];
   onRefreshAll: () => Promise<void>;
   onOpenTask: (taskId: string) => void;
+  onNavigate: (tab: string) => void;
+  onConfirm: (opts: ConfirmDialogOptions) => Promise<boolean>;
   onToast: (msg: string, type?: "ok" | "err") => void;
 }
 
@@ -62,6 +66,8 @@ export const DeployPage: React.FC<Props> = ({
   workflows,
   onRefreshAll,
   onOpenTask,
+  onNavigate,
+  onConfirm,
   onToast,
 }) => {
   const [subTab, setSubTab] = useState<"services" | "workflows">("services");
@@ -81,6 +87,8 @@ export const DeployPage: React.FC<Props> = ({
   const [allowPlaceholder, setAllowPlaceholder] = useState(false);
 
   const [remoteStatus, setRemoteStatus] = useState<Record<string, RemoteServiceStatusItem>>({});
+  const [hostInitialized, setHostInitialized] = useState<boolean | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [preview, setPreview] = useState<DeployPreview | null>(null);
   const [microAppsModal, setMicroAppsModal] = useState<string | null>(null);
@@ -139,20 +147,45 @@ export const DeployPage: React.FC<Props> = ({
     return null;
   }, [selectedIds, services]);
 
-  const refreshRemoteStatus = async () => {
+  const refreshRemoteStatus = async (silent = false) => {
     if (!selectedServerId) return;
     setLoadingStatus(true);
+    setStatusError(null);
     try {
       const res = await api.getServerStatus(selectedServerId, environment?.id);
       const map: Record<string, RemoteServiceStatusItem> = {};
       for (const item of res.items || []) map[item.id] = item;
       setRemoteStatus(map);
+      setHostInitialized(res.initialized ?? true);
     } catch (e: any) {
-      onToast(`拉取服务状态失败: ${e.message}`, "err");
+      setStatusError(e.message || "无法连接目标服务器");
+      setHostInitialized(null);
+      if (!silent) onToast(`拉取服务状态失败: ${e.message}`, "err");
     } finally {
       setLoadingStatus(false);
     }
   };
+
+  useEffect(() => {
+    setRemoteStatus({});
+    setHostInitialized(null);
+    setStatusError(null);
+    if (selectedServerId && subTab === "services") {
+      refreshRemoteStatus(true);
+    }
+  }, [selectedServerId, environment?.id]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (preview) setPreview(null);
+        else if (microAppsModal) setMicroAppsModal(null);
+        else if (logsModal) setLogsModal(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [preview, microAppsModal, logsModal]);
 
   const guardProdAction = (actionLabel: string, summary: string, exec: () => void) => {
     if (environment?.protected || environment?.require_confirm) {
@@ -187,14 +220,16 @@ export const DeployPage: React.FC<Props> = ({
     }
   };
 
-  const executeDeploy = async (packageOnly: boolean) => {
+  const executeDeploy = async (packageOnly: boolean, overrideServiceIds?: string[]) => {
     if (!workspace) return;
+    const ids = overrideServiceIds && overrideServiceIds.length > 0 ? overrideServiceIds : selectedIds;
+    if (ids.length === 0) return;
     try {
       const res = await api.launchDeploy({
         workspace_id: workspace.id,
         env_id: environment?.id,
         server_id: packageOnly ? undefined : selectedServerId,
-        service_ids: selectedIds,
+        service_ids: ids,
         version: version.trim() || undefined,
         skip_build: skipBuild,
         sync_config: syncConfig,
@@ -209,6 +244,16 @@ export const DeployPage: React.FC<Props> = ({
       if (e.running_task?.id) {
         onOpenTask(e.running_task.id);
       }
+    }
+  };
+
+  const handleInitCurrentHost = async () => {
+    if (!selectedServerId) return;
+    try {
+      const res = await api.initServer(selectedServerId, workspace?.id, environment?.id);
+      onOpenTask(res.task.id);
+    } catch (e: any) {
+      onToast(e.message, "err");
     }
   };
 
@@ -284,8 +329,8 @@ export const DeployPage: React.FC<Props> = ({
     }
   };
 
-  const handleSaveWorkflow = async () => {
-    if (!workspace || !editingWf) return;
+  const handleSaveWorkflow = async (silent = false): Promise<Workflow | null> => {
+    if (!workspace || !editingWf) return null;
     try {
       let target = editingWf;
       if (wfMode === "yaml") {
@@ -296,9 +341,11 @@ export const DeployPage: React.FC<Props> = ({
       const res = await api.saveWorkflow(target, isEdit);
       setEditingWf(res.workflow);
       await onRefreshAll();
-      onToast("自定义发布流程已保存");
+      if (!silent) onToast("自定义发布流程已保存");
+      return res.workflow;
     } catch (e: any) {
       onToast(e.message, "err");
+      return null;
     }
   };
 
@@ -306,8 +353,15 @@ export const DeployPage: React.FC<Props> = ({
     if (!editingWf || !workspace) return;
     const run = async () => {
       try {
+        let wfToRun = editingWf;
+        // 若为新建/模板尚未保存的流程，自动先保存再执行
+        if (!wfToRun.id || wfMode === "yaml") {
+          const saved = await handleSaveWorkflow(true);
+          if (!saved) return;
+          wfToRun = saved;
+        }
         const res = await api.launchWorkflow({
-          workflow_id: editingWf.id,
+          workflow_id: wfToRun.id,
           env_id: environment?.id,
           server_id: selectedServerId || undefined,
           version: wfRunVersion.trim() || undefined,
@@ -409,7 +463,7 @@ export const DeployPage: React.FC<Props> = ({
             ))}
           </select>
           <button
-            onClick={refreshRemoteStatus}
+            onClick={() => refreshRemoteStatus(false)}
             disabled={!selectedServerId || loadingStatus}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
           >
@@ -581,11 +635,49 @@ export const DeployPage: React.FC<Props> = ({
                 {conflictWarning}
               </div>
             )}
+
+            {boundServers.length === 0 && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                <span>当前环境暂无可用服务器，请先添加并绑定目标主机后再发布。</span>
+                <button
+                  onClick={() => onNavigate("servers")}
+                  className="shrink-0 rounded-md bg-amber-500/20 px-2.5 py-1 font-medium text-amber-200 hover:bg-amber-500/30 cursor-pointer"
+                >
+                  前往服务器管家 →
+                </button>
+              </div>
+            )}
+
+            {hostInitialized === false && selectedServerId && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-2 text-xs text-indigo-200">
+                <span>
+                  目标主机尚未初始化宿主机目录与 Nginx 网关（首次发布也会自动初始化，也可现在提前初始化）。
+                </span>
+                <button
+                  onClick={handleInitCurrentHost}
+                  className="shrink-0 rounded-md bg-indigo-600 px-3 py-1 font-medium text-white hover:bg-indigo-500 cursor-pointer"
+                >
+                  一键初始化宿主机
+                </button>
+              </div>
+            )}
+
+            {statusError && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                <span className="truncate">连接目标主机失败：{statusError}</span>
+                <button
+                  onClick={() => onNavigate("servers")}
+                  className="shrink-0 rounded-md border border-rose-500/40 px-2.5 py-1 text-rose-200 hover:bg-rose-500/20 cursor-pointer"
+                >
+                  检查主机配置
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Services Table */}
-          <div className="surface-card overflow-hidden rounded-xl border">
-            <table className="w-full text-left text-xs">
+          <div className="surface-card overflow-x-auto rounded-xl border">
+            <table className="w-full min-w-[780px] text-left text-xs">
               <thead className="border-b border-slate-800/80 bg-slate-900/50 text-muted">
                 <tr>
                   <th className="w-10 px-3 py-2.5">选</th>
@@ -676,33 +768,50 @@ export const DeployPage: React.FC<Props> = ({
                       <td className="px-3 py-2.5 font-mono text-[11px] text-slate-300">
                         {st?.current_version || "-"}
                       </td>
-                      <td className="px-3 py-2.5 text-right">
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
+                          <button
+                            onClick={() =>
+                              guardProdAction(
+                                `单发服务 ${svc.id}`,
+                                `目标环境「${environment?.name}」，仅构建并发布 ${svc.id}`,
+                                () => executeDeploy(false, [svc.id])
+                              )
+                            }
+                            disabled={!selectedServerId}
+                            title="一键构建并发布此项"
+                            className="inline-flex items-center gap-1 rounded-md bg-sky-600/20 px-2 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-600/35 disabled:opacity-30 cursor-pointer"
+                          >
+                            <Rocket className="h-3 w-3" />
+                            发布
+                          </button>
                           {svc.category === "backend" && (
                             <>
                               <button
                                 onClick={() => handleServiceAction("restart", svc.id)}
                                 disabled={!selectedServerId}
                                 title="重启服务"
-                                className="rounded p-1.5 text-slate-300 hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                                className="inline-flex items-center gap-0.5 rounded px-1.5 py-1 text-[11px] text-emerald-300 hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
                               >
-                                <Play className="h-3.5 w-3.5 text-emerald-400" />
+                                <Play className="h-3 w-3" />
+                                重启
                               </button>
                               <button
                                 onClick={() => handleServiceAction("stop", svc.id)}
                                 disabled={!selectedServerId}
                                 title="停止服务"
-                                className="rounded p-1.5 text-slate-300 hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                                className="rounded p-1 text-rose-400 hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
                               >
-                                <Square className="h-3.5 w-3.5 text-rose-400" />
+                                <Square className="h-3.5 w-3.5" />
                               </button>
                               <button
                                 onClick={() => handleViewLogs(svc.id)}
                                 disabled={!selectedServerId}
                                 title="查看日志"
-                                className="rounded p-1.5 text-slate-300 hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                                className="inline-flex items-center gap-0.5 rounded px-1.5 py-1 text-[11px] text-sky-300 hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
                               >
-                                <ScrollText className="h-3.5 w-3.5 text-sky-400" />
+                                <ScrollText className="h-3 w-3" />
+                                日志
                               </button>
                             </>
                           )}
@@ -710,9 +819,10 @@ export const DeployPage: React.FC<Props> = ({
                             onClick={() => handleServiceAction("rollback", svc.id)}
                             disabled={!selectedServerId}
                             title="回滚至上一版本"
-                            className="rounded p-1.5 text-slate-300 hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                            className="inline-flex items-center gap-0.5 rounded px-1.5 py-1 text-[11px] text-amber-300 hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
                           >
-                            <RotateCcw className="h-3.5 w-3.5 text-amber-400" />
+                            <RotateCcw className="h-3 w-3" />
+                            回滚
                           </button>
                         </div>
                       </td>
@@ -772,11 +882,21 @@ export const DeployPage: React.FC<Props> = ({
                   <button
                     onClick={async (e) => {
                       e.stopPropagation();
-                      if (!confirm(`确认删除流程「${wf.name}」？`)) return;
-                      await api.deleteWorkflow(wf.id);
-                      if (editingWf?.id === wf.id) setEditingWf(null);
-                      await onRefreshAll();
-                      onToast("流程已删除");
+                      const ok = await onConfirm({
+                        title: "删除自定义流程",
+                        message: `确认删除自定义发布流程「${wf.name}」？`,
+                        confirmLabel: "确认删除",
+                        danger: true,
+                      });
+                      if (!ok) return;
+                      try {
+                        await api.deleteWorkflow(wf.id);
+                        if (editingWf?.id === wf.id) setEditingWf(null);
+                        await onRefreshAll();
+                        onToast("流程已删除");
+                      } catch (err: any) {
+                        onToast(err.message, "err");
+                      }
                     }}
                     className="rounded p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
                   >
@@ -855,21 +975,19 @@ export const DeployPage: React.FC<Props> = ({
                       </button>
                     </div>
                     <button
-                      onClick={handleSaveWorkflow}
+                      onClick={() => handleSaveWorkflow(false)}
                       className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 text-xs hover:bg-slate-800 cursor-pointer"
                     >
                       <Save className="h-3.5 w-3.5" />
                       保存
                     </button>
-                    {editingWf.id && (
-                      <button
-                        onClick={handleRunWorkflow}
-                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 cursor-pointer"
-                      >
-                        <Play className="h-3.5 w-3.5" />
-                        运行流程
-                      </button>
-                    )}
+                    <button
+                      onClick={handleRunWorkflow}
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 cursor-pointer"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      {editingWf.id ? "运行流程" : "保存并运行"}
+                    </button>
                   </div>
                 </div>
 
@@ -1122,12 +1240,94 @@ export const DeployPage: React.FC<Props> = ({
                             </div>
                           )}
                           {step.type === "native_host_deploy" && (
-                            <div className="text-[11px] text-muted">
-                              将调用宿主机原生引擎发布{" "}
-                              {Array.isArray(step.config.service_ids) && step.config.service_ids.length > 0
-                                ? `${step.config.service_ids.length} 个指定服务`
-                                : "当前空间全部默认服务"}
-                              （可在 YAML 模式精细配置服务列表与开关）
+                            <div className="space-y-2 text-[11px]">
+                              <div className="text-muted">
+                                选择要发布的服务（不勾选则默认发布空间全部非可选服务）：
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {services.map((svc) => {
+                                  const list: string[] = Array.isArray(step.config.service_ids)
+                                    ? step.config.service_ids
+                                    : [];
+                                  const active = list.includes(svc.id);
+                                  return (
+                                    <button
+                                      key={svc.id}
+                                      type="button"
+                                      onClick={() => {
+                                        const nextIds = active
+                                          ? list.filter((x) => x !== svc.id)
+                                          : [...list, svc.id];
+                                        const steps = [...editingWf.steps];
+                                        steps[idx] = {
+                                          ...step,
+                                          config: { ...step.config, service_ids: nextIds },
+                                        };
+                                        setEditingWf({ ...editingWf, steps });
+                                      }}
+                                      className={`rounded-md border px-2 py-0.5 font-mono text-[10px] cursor-pointer ${
+                                        active
+                                          ? "border-sky-500 bg-sky-500/20 text-sky-200"
+                                          : "border-slate-700 text-muted hover:bg-slate-800"
+                                      }`}
+                                    >
+                                      {svc.id}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <div className="flex flex-wrap gap-4 pt-1 text-muted">
+                                {[
+                                  { k: "skip_build", label: "跳过本地构建", def: false },
+                                  { k: "sync_config", label: "首次同步配置模板", def: true },
+                                  { k: "update_nginx", label: "自动重载 Nginx", def: true },
+                                  { k: "package_only", label: "仅本地打包", def: false },
+                                ].map((opt) => (
+                                  <label key={opt.k} className="flex items-center gap-1 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={
+                                        step.config[opt.k] !== undefined
+                                          ? !!step.config[opt.k]
+                                          : opt.def
+                                      }
+                                      onChange={(e) => {
+                                        const steps = [...editingWf.steps];
+                                        steps[idx] = {
+                                          ...step,
+                                          config: { ...step.config, [opt.k]: e.target.checked },
+                                        };
+                                        setEditingWf({ ...editingWf, steps });
+                                      }}
+                                      className="accent-sky-500"
+                                    />
+                                    {opt.label}
+                                  </label>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                          {step.type === "sleep" && (
+                            <div className="flex items-center gap-2 text-[11px]">
+                              <span className="text-muted">等待秒数：</span>
+                              <input
+                                type="number"
+                                min={1}
+                                value={step.config.seconds ?? 3}
+                                onChange={(e) => {
+                                  const steps = [...editingWf.steps];
+                                  steps[idx] = {
+                                    ...step,
+                                    config: {
+                                      ...step.config,
+                                      seconds: Math.max(1, Number(e.target.value) || 1),
+                                    },
+                                  };
+                                  setEditingWf({ ...editingWf, steps });
+                                }}
+                                className="w-24 rounded border border-slate-700 bg-slate-950/70 px-2.5 py-1 font-mono"
+                              />
+                              <span className="text-muted">秒</span>
                             </div>
                           )}
                         </div>
@@ -1158,9 +1358,23 @@ export const DeployPage: React.FC<Props> = ({
 
       {/* Preview Plan Modal */}
       {preview && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs">
-          <div className="surface-card max-h-[85vh] w-full max-w-3xl overflow-auto rounded-xl border border-slate-700 p-5 shadow-2xl">
-            <h3 className="text-base font-semibold">发布前演练预览（Plan）</h3>
+        <div
+          onClick={() => setPreview(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="surface-card max-h-[85vh] w-full max-w-3xl overflow-auto rounded-xl border border-slate-700 p-5 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold">发布前演练预览（Plan）</h3>
+              <button
+                onClick={() => setPreview(null)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
             <p className="mt-1 text-xs text-muted">
               空间：{preview.workspace_name} · 环境：{preview.env_name} · 主机：{preview.server_name} (
               {preview.server_host || "local"}) · 根目录：{preview.deploy_root} · 版本：{preview.version}
@@ -1226,14 +1440,20 @@ export const DeployPage: React.FC<Props> = ({
 
       {/* MicroApps JSON Modal */}
       {microAppsModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
-          <div className="surface-card w-full max-w-2xl rounded-xl border border-slate-700 p-5">
+        <div
+          onClick={() => setMicroAppsModal(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="surface-card w-full max-w-2xl rounded-xl border border-slate-700 p-5"
+          >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold">微前端配置 JSON（可直接粘贴到平台项目管理）</h3>
               <button
                 onClick={async () => {
-                  await navigator.clipboard.writeText(microAppsModal);
-                  onToast("已复制微前端配置 JSON");
+                  const ok = await copyToClipboard(microAppsModal);
+                  onToast(ok ? "已复制微前端配置 JSON" : "复制失败", ok ? "ok" : "err");
                 }}
                 className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-3 py-1 text-xs text-white cursor-pointer"
               >
@@ -1258,8 +1478,14 @@ export const DeployPage: React.FC<Props> = ({
 
       {/* Service Logs Modal */}
       {logsModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
-          <div className="surface-card flex h-[80vh] w-full max-w-4xl flex-col rounded-xl border border-slate-700 p-4">
+        <div
+          onClick={() => setLogsModal(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="surface-card flex h-[80vh] w-full max-w-4xl flex-col rounded-xl border border-slate-700 p-4"
+          >
             <div className="flex items-center justify-between pb-3 border-b border-slate-800">
               <div className="text-sm font-semibold font-mono">
                 远端服务日志：{logsModal.serviceId}

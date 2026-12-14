@@ -111,8 +111,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/system/handshake", get(system_handshake));
 
     let protected = Router::new()
-        // 移动端预留配对信息
+        // 移动端预留配对信息与本机工具链检测
         .route("/api/v1/mobile/pairing-info", get(mobile_pairing_info))
+        .route("/api/v1/system/toolchain", get(system_toolchain))
         // 设置与备份
         .route("/api/v1/settings", get(get_settings).put(update_settings))
         .route("/api/v1/settings/rotate-token", post(rotate_token))
@@ -305,6 +306,19 @@ async fn system_handshake(State(state): State<AppState>) -> Json<Value> {
             "terminal_pty"
         ]
     }))
+}
+
+#[derive(Deserialize)]
+struct ToolchainQuery {
+    refresh: Option<bool>,
+}
+
+async fn system_toolchain(Query(q): Query<ToolchainQuery>) -> Json<Value> {
+    let refresh = q.refresh.unwrap_or(false);
+    let report = tokio::task::spawn_blocking(move || nativehost::detect_local_toolchain(refresh))
+        .await
+        .ok();
+    Json(json!({ "toolchain": report }))
 }
 
 async fn mobile_pairing_info(State(state): State<AppState>) -> Json<Value> {

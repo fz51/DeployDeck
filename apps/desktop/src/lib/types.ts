@@ -341,3 +341,17 @@ export interface PairingInfo {
   token: string;
   capabilities: string[];
 }
+
+export interface LocalToolStatus {
+  name: string;
+  found: boolean;
+  path: string;
+  version: string;
+}
+
+export interface LocalToolchainReport {
+  shell: string;
+  path: string;
+  java_home: string;
+  tools: LocalToolStatus[];
+}

@@ -13,17 +13,21 @@ import {
   Smartphone,
   Terminal,
   Upload,
+  Wrench,
+  XCircle,
 } from "lucide-react";
 import {
   api,
   checkDesktopUpdate,
+  copyToClipboard,
   getCachedEngineInfo,
   pickDirectory,
   reloadEmbeddedServer,
   revealPathInOs,
+  saveTextFileWithDialog,
   type UpdateCheckStatus,
 } from "../lib/api";
-import type { AppSettings, PairingInfo } from "../lib/types";
+import type { AppSettings, LocalToolchainReport, PairingInfo } from "../lib/types";
 
 interface Props {
   settings: AppSettings | null;
@@ -35,6 +39,8 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSettingsChanged, onT
   const [form, setForm] = useState<AppSettings | null>(settings);
   const [saving, setSaving] = useState(false);
   const [pairing, setPairing] = useState<PairingInfo | null>(null);
+  const [toolchain, setToolchain] = useState<LocalToolchainReport | null>(null);
+  const [loadingToolchain, setLoadingToolchain] = useState(false);
 
   // Auto-updater state
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -42,9 +48,26 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSettingsChanged, onT
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<string>("");
 
+  const loadToolchain = async (refresh = false) => {
+    setLoadingToolchain(true);
+    try {
+      const res = await api.getToolchain(refresh);
+      setToolchain(res.toolchain);
+      if (refresh) onToast("本机构建工具链与 PATH 已重新扫描");
+    } catch (e: any) {
+      if (refresh) onToast(`扫描失败: ${e.message}`, "err");
+    } finally {
+      setLoadingToolchain(false);
+    }
+  };
+
   useEffect(() => {
     setForm(settings);
   }, [settings]);
+
+  useEffect(() => {
+    loadToolchain(false);
+  }, []);
 
   useEffect(() => {
     api
@@ -118,14 +141,14 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSettingsChanged, onT
   const handleExportBackup = async () => {
     try {
       const bundle = await api.exportBackup(false);
-      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `deploydeck-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      onToast("已导出脱敏配置备份文件（不含明文密码）");
+      const saved = await saveTextFileWithDialog(
+        `deploydeck-backup-${new Date().toISOString().slice(0, 10)}.json`,
+        JSON.stringify(bundle, null, 2),
+        "导出脱敏配置备份"
+      );
+      if (saved) {
+        onToast("已导出脱敏配置备份文件（不含明文密码）");
+      }
     } catch (e: any) {
       onToast(e.message, "err");
     }
@@ -181,38 +204,81 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSettingsChanged, onT
               <option value="system">跟随操作系统</option>
             </select>
           </div>
-          <div>
-            <label className="mb-1 block text-muted">界面语言</label>
-            <select
-              value={form.language}
-              onChange={(e) => setForm({ ...form, language: e.target.value })}
-              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 outline-none"
-            >
-              <option value="zh-CN">简体中文</option>
-              <option value="en-US">English</option>
-            </select>
+          <div className="flex items-end pb-1">
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.minimize_to_tray}
+                onChange={(e) => setForm({ ...form, minimize_to_tray: e.target.checked })}
+                className="accent-sky-500"
+              />
+              关闭主窗口时最小化到系统托盘（不中断后台发布任务）
+            </label>
           </div>
         </div>
-        <div className="flex flex-wrap gap-6 pt-1">
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={form.minimize_to_tray}
-              onChange={(e) => setForm({ ...form, minimize_to_tray: e.target.checked })}
-              className="accent-sky-500"
-            />
-            关闭主窗口时最小化到系统托盘（不中断后台发布任务）
-          </label>
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={form.launch_at_login}
-              onChange={(e) => setForm({ ...form, launch_at_login: e.target.checked })}
-              className="accent-sky-500"
-            />
-            开机自动启动发布台
-          </label>
+      </div>
+
+      {/* 1.5 Local Build Toolchain Diagnostic */}
+      <div className="surface-card rounded-xl border p-4 space-y-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2 text-sm font-semibold">
+              <Wrench className="h-4 w-4 text-amber-400" />
+              本机构建工具链自检（自动继承登录 Shell PATH）
+            </div>
+            <p className="mt-0.5 text-muted">
+              解决桌面端双击启动时找不到 <code>pnpm</code> / <code>mvn</code> / <code>node</code> 的问题
+            </p>
+          </div>
+          <button
+            disabled={loadingToolchain}
+            onClick={() => loadToolchain(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loadingToolchain ? "animate-spin" : ""}`} />
+            重新扫描
+          </button>
         </div>
+
+        {toolchain ? (
+          <>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+              {toolchain.tools.map((t) => (
+                <div
+                  key={t.name}
+                  className={`rounded-lg border p-2.5 ${
+                    t.found
+                      ? "border-emerald-500/30 bg-emerald-500/5"
+                      : "border-slate-800 bg-slate-900/40"
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono font-semibold">{t.name}</span>
+                    {t.found ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                    ) : (
+                      <XCircle className="h-3.5 w-3.5 text-slate-500" />
+                    )}
+                  </div>
+                  <div className="mt-1 truncate font-mono text-[10px] text-muted" title={t.version || "未检测到"}>
+                    {t.found ? t.version || "已就绪" : "未检测到"}
+                  </div>
+                  {t.path && (
+                    <div className="mt-0.5 truncate font-mono text-[10px] text-slate-500" title={t.path}>
+                      {t.path}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+            <div className="rounded-lg bg-slate-900/60 p-2.5 font-mono text-[10px] text-muted space-y-1">
+              <div>Shell: {toolchain.shell}{toolchain.java_home ? ` · JAVA_HOME: ${toolchain.java_home}` : ""}</div>
+              <div className="truncate" title={toolchain.path}>PATH: {toolchain.path}</div>
+            </div>
+          </>
+        ) : (
+          <div className="py-4 text-center text-muted">正在扫描本机构建环境...</div>
+        )}
       </div>
 
       {/* 2. Storage & Backup */}
@@ -461,8 +527,8 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSettingsChanged, onT
           <span className="flex-1 truncate text-emerald-300">{form.remote_api.token}</span>
           <button
             onClick={async () => {
-              await navigator.clipboard.writeText(form.remote_api.token);
-              onToast("已复制远程 API Token");
+              const ok = await copyToClipboard(form.remote_api.token);
+              onToast(ok ? "已复制远程 API Token" : "复制失败", ok ? "ok" : "err");
             }}
             className="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-1 hover:bg-slate-800 cursor-pointer"
           >
@@ -496,7 +562,7 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSettingsChanged, onT
           <div>
             <h3 className="text-sm font-semibold">自动更新与关于</h3>
             <p className="mt-0.5 text-muted">
-              当前版本 <strong className="font-mono text-sky-400">v{engineInfo?.app_version || "0.1.0"}</strong> · 平台 {engineInfo?.platform || "desktop"} · 更新源 GitHub Releases (fz51/DeployDeck)
+              当前版本 <strong className="font-mono text-sky-400">v{engineInfo?.app_version || "0.1.1"}</strong> · 平台 {engineInfo?.platform || "desktop"} · 更新源 GitHub Releases (fz51/DeployDeck)
             </p>
           </div>
           <button

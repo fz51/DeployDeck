@@ -18,8 +18,10 @@ import {
   Terminal,
   Trash2,
   Wrench,
+  X,
 } from "lucide-react";
 import { api, openExternalTerminal, pickFile } from "../lib/api";
+import type { ConfirmDialogOptions } from "../components/ConfirmDialog";
 import { computeLineDiff } from "../lib/diff";
 import type {
   AppSettings,
@@ -40,6 +42,7 @@ interface Props {
   onRefreshAll: () => Promise<void>;
   onOpenTask: (taskId: string) => void;
   onOpenTerminal: (server: Server) => void;
+  onConfirm: (opts: ConfirmDialogOptions) => Promise<boolean>;
   onToast: (msg: string, type?: "ok" | "err") => void;
 }
 
@@ -71,12 +74,14 @@ export const ServersPage: React.FC<Props> = ({
   onRefreshAll,
   onOpenTask,
   onOpenTerminal,
+  onConfirm,
   onToast,
 }) => {
   const [selectedId, setSelectedId] = useState<string>(servers[0]?.id || "");
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState<Partial<Server>>(emptyServerForm());
   const [isEditMode, setIsEditMode] = useState(false);
+  const [autoBindCurrentEnv, setAutoBindCurrentEnv] = useState(true);
 
   const [checking, setChecking] = useState(false);
   const [checkRes, setCheckRes] = useState<ServerCheckResult | null>(null);
@@ -105,13 +110,36 @@ export const ServersPage: React.FC<Props> = ({
     try {
       const payload = {
         ...editing,
+        key_path: editing.auth_type === "password" ? "" : editing.key_path || "",
         jump_host_id: editing.jump_host_id || null,
       };
       const res = await api.saveServer(payload, isEditMode);
+      // 新增服务器时自动绑定到当前环境，避免概览大盘与发布中心提示“未绑定主机”
+      if (
+        !isEditMode &&
+        autoBindCurrentEnv &&
+        environment &&
+        !environment.server_ids.includes(res.server.id)
+      ) {
+        try {
+          await api.updateEnvironment(environment.id, {
+            ...environment,
+            server_ids: [...environment.server_ids, res.server.id],
+          });
+        } catch {
+          // 绑定失败不阻断主机保存
+        }
+      }
       setShowModal(false);
       setSelectedId(res.server.id);
       await onRefreshAll();
-      onToast(isEditMode ? "服务器配置已更新" : "服务器已添加到全局主机池");
+      onToast(
+        isEditMode
+          ? "服务器配置已更新"
+          : autoBindCurrentEnv && environment
+          ? `服务器已添加并绑定至「${environment.name}」`
+          : "服务器已添加到全局主机池"
+      );
     } catch (e: any) {
       onToast(e.message, "err");
     }
@@ -232,6 +260,7 @@ export const ServersPage: React.FC<Props> = ({
             onClick={() => {
               setEditing(emptyServerForm());
               setIsEditMode(false);
+              setAutoBindCurrentEnv(true);
               setShowModal(true);
             }}
             className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-sky-500 cursor-pointer"
@@ -365,10 +394,20 @@ export const ServersPage: React.FC<Props> = ({
                   </button>
                   <button
                     onClick={async () => {
-                      if (!confirm(`确认从主机池删除「${activeServer.name}」？`)) return;
-                      await api.deleteServer(activeServer.id);
-                      await onRefreshAll();
-                      onToast("服务器已删除");
+                      const ok = await onConfirm({
+                        title: "删除服务器节点",
+                        message: `确认从全局主机池删除「${activeServer.name}」(${activeServer.host})？\n（仅移除本地连接配置，不会影响远端服务器上的运行服务）`,
+                        confirmLabel: "确认删除",
+                        danger: true,
+                      });
+                      if (!ok) return;
+                      try {
+                        await api.deleteServer(activeServer.id);
+                        await onRefreshAll();
+                        onToast("服务器已删除");
+                      } catch (e: any) {
+                        onToast(e.message, "err");
+                      }
                     }}
                     className="rounded-lg border border-slate-700 p-1.5 text-rose-400 hover:bg-rose-500/15 cursor-pointer"
                     title="删除主机"
@@ -634,11 +673,25 @@ export const ServersPage: React.FC<Props> = ({
 
       {/* Add / Edit Server Modal */}
       {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
-          <div className="surface-card max-h-[90vh] w-full max-w-xl overflow-auto rounded-xl border border-slate-700 p-5 shadow-2xl">
-            <h3 className="text-base font-semibold">
-              {isEditMode ? "编辑服务器节点" : "添加服务器到全局主机池"}
-            </h3>
+        <div
+          onClick={() => setShowModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="surface-card max-h-[90vh] w-full max-w-xl overflow-auto rounded-xl border border-slate-700 p-5 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold">
+                {isEditMode ? "编辑服务器节点" : "添加服务器到全局主机池"}
+              </h3>
+              <button
+                onClick={() => setShowModal(false)}
+                className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
             <div className="mt-4 grid grid-cols-2 gap-3 text-xs">
               <div>
                 <label className="mb-1 block text-muted">显示名称</label>
@@ -692,7 +745,14 @@ export const ServersPage: React.FC<Props> = ({
                 <label className="mb-1 block text-muted">认证方式</label>
                 <select
                   value={editing.auth_type || "key"}
-                  onChange={(e) => setEditing({ ...editing, auth_type: e.target.value })}
+                  onChange={(e) => {
+                    const nextType = e.target.value;
+                    setEditing({
+                      ...editing,
+                      auth_type: nextType,
+                      key_path: nextType === "password" ? "" : editing.key_path || "~/.ssh/id_ed25519",
+                    });
+                  }}
                   className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 outline-none"
                 >
                   <option value="key">SSH 私钥</option>
@@ -789,7 +849,7 @@ export const ServersPage: React.FC<Props> = ({
                 />
               </div>
 
-              <div className="col-span-2 flex items-center gap-4 pt-1">
+              <div className="col-span-2 flex flex-wrap items-center gap-4 pt-1">
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input
                     type="checkbox"
@@ -799,6 +859,17 @@ export const ServersPage: React.FC<Props> = ({
                   />
                   非 root 登录时自动启用 sudo 提权
                 </label>
+                {!isEditMode && environment && (
+                  <label className="flex items-center gap-1.5 cursor-pointer text-emerald-300">
+                    <input
+                      type="checkbox"
+                      checked={autoBindCurrentEnv}
+                      onChange={(e) => setAutoBindCurrentEnv(e.target.checked)}
+                      className="accent-emerald-500"
+                    />
+                    同时绑定到当前环境（{environment.name}）
+                  </label>
+                )}
               </div>
             </div>
 

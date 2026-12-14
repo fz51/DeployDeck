@@ -22,9 +22,380 @@ use crate::templates;
 pub type ProgressCallback = Arc<dyn Fn(&str, &str, usize, usize) + Send + Sync>;
 
 static PKCTL_SYNCED: OnceLock<Mutex<HashMap<(String, String), String>>> = OnceLock::new();
+static SHELL_ENV_CACHE: OnceLock<Mutex<Option<HashMap<String, String>>>> = OnceLock::new();
 
 fn pkctl_cache() -> &'static Mutex<HashMap<(String, String), String>> {
     PKCTL_SYNCED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn shell_env_cache() -> &'static Mutex<Option<HashMap<String, String>>> {
+    SHELL_ENV_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LocalToolStatus {
+    pub name: String,
+    pub found: bool,
+    pub path: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LocalToolchainReport {
+    pub shell: String,
+    pub path: String,
+    pub java_home: String,
+    pub tools: Vec<LocalToolStatus>,
+}
+
+fn default_user_shell() -> String {
+    #[cfg(windows)]
+    {
+        "cmd.exe".to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(sh) = std::env::var("SHELL") {
+            let trimmed = sh.trim();
+            if !trimmed.is_empty() && Path::new(trimmed).exists() {
+                return trimmed.to_string();
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if Path::new("/bin/zsh").exists() {
+                return "/bin/zsh".to_string();
+            }
+        }
+        if Path::new("/bin/bash").exists() {
+            "/bin/bash".to_string()
+        } else {
+            "/bin/sh".to_string()
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn probe_unix_shell_env(shell: &str, args: &[&str], timeout_ms: u64) -> Option<HashMap<String, String>> {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+
+    let sentinel = "__DEPLOYDECK_ENV_START__";
+    let probe_cmd = format!("printf '{sentinel}'; env -0");
+    let mut full_args: Vec<&str> = args.to_vec();
+    full_args.push(&probe_cmd);
+
+    let mut child = std::process::Command::new(shell)
+        .args(&full_args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .env("DISABLE_AUTO_UPDATE", "true")
+        .env("ZSH_TMUX_AUTOSTART", "false")
+        .env("TERM", "dumb")
+        .spawn()
+        .ok()?;
+
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                return None;
+            }
+        }
+    }
+
+    let raw = reader.join().ok()?;
+    let marker = sentinel.as_bytes();
+    let pos = raw.windows(marker.len()).position(|w| w == marker)?;
+    let slice = &raw[pos + marker.len()..];
+
+    let mut env_map = HashMap::new();
+    for entry in slice.split(|&b| b == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        if let Some(eq) = entry.iter().position(|&b| b == b'=') {
+            let k = String::from_utf8_lossy(&entry[..eq]).to_string();
+            let v = String::from_utf8_lossy(&entry[eq + 1..]).to_string();
+            if matches!(
+                k.as_str(),
+                "" | "PWD" | "OLDPWD" | "SHLVL" | "_" | "PS1" | "PS2" | "PROMPT" | "RPROMPT"
+            ) {
+                continue;
+            }
+            env_map.insert(k, v);
+        }
+    }
+    if env_map.is_empty() {
+        None
+    } else {
+        Some(env_map)
+    }
+}
+
+#[cfg(not(windows))]
+fn latest_nvm_node_bin(home: &Path) -> Option<PathBuf> {
+    let base = home.join(".nvm/versions/node");
+    let entries = std::fs::read_dir(&base).ok()?;
+    let mut candidates: Vec<(Vec<u32>, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let bin = entry.path().join("bin");
+        if bin.is_dir() {
+            let nums: Vec<u32> = name
+                .trim_start_matches('v')
+                .split('.')
+                .map(|p| p.parse::<u32>().unwrap_or(0))
+                .collect();
+            candidates.push((nums, bin));
+        }
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.into_iter().next().map(|(_, p)| p)
+}
+
+fn build_enriched_shell_env() -> HashMap<String, String> {
+    let mut env_map: HashMap<String, String> = std::env::vars().collect();
+
+    #[cfg(not(windows))]
+    {
+        let shell = default_user_shell();
+        let probed = probe_unix_shell_env(&shell, &["-ilc"], 3500)
+            .or_else(|| probe_unix_shell_env(&shell, &["-lc"], 2000));
+
+        let mut path_parts: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut push_path = |p: &str| {
+            let trimmed = p.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                path_parts.push(trimmed.to_string());
+            }
+        };
+
+        if let Some(p_env) = probed {
+            if let Some(p) = p_env.get("PATH") {
+                for seg in p.split(':') {
+                    push_path(seg);
+                }
+            }
+            for (k, v) in p_env {
+                if k != "PATH" {
+                    env_map.insert(k, v);
+                }
+            }
+        }
+
+        if let Some(cur_path) = env_map.get("PATH").cloned() {
+            for seg in cur_path.split(':') {
+                push_path(seg);
+            }
+        }
+
+        // 兜底补齐常见 macOS / Linux 开发工具路径（即使 Finder 启动且 zshrc 探测超时也依然可用）
+        let mut fallback_dirs: Vec<PathBuf> = vec![
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/opt/homebrew/sbin"),
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/usr/local/sbin"),
+        ];
+        if let Some(home) = dirs::home_dir() {
+            if let Some(nvm_bin) = latest_nvm_node_bin(&home) {
+                fallback_dirs.push(nvm_bin);
+            }
+            fallback_dirs.extend([
+                home.join("Library/pnpm"),
+                home.join(".local/share/pnpm"),
+                home.join(".sdkman/candidates/maven/current/bin"),
+                home.join(".sdkman/candidates/java/current/bin"),
+                home.join(".sdkman/candidates/gradle/current/bin"),
+                home.join(".volta/bin"),
+                home.join(".fnm/current/bin"),
+                home.join(".asdf/shims"),
+                home.join(".mise/shims"),
+                home.join(".local/bin"),
+                home.join(".cargo/bin"),
+                home.join("go/bin"),
+            ]);
+            if !env_map.contains_key("JAVA_HOME") {
+                let sdk_java = home.join(".sdkman/candidates/java/current");
+                if sdk_java.is_dir() {
+                    env_map.insert("JAVA_HOME".into(), sdk_java.to_string_lossy().to_string());
+                }
+            }
+            if !env_map.contains_key("PNPM_HOME") {
+                for cand in [home.join("Library/pnpm"), home.join(".local/share/pnpm")] {
+                    if cand.is_dir() {
+                        env_map.insert("PNPM_HOME".into(), cand.to_string_lossy().to_string());
+                        break;
+                    }
+                }
+            }
+        }
+        for dir in fallback_dirs {
+            if dir.is_dir() {
+                push_path(&dir.to_string_lossy());
+            }
+        }
+        for sys_dir in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+            push_path(sys_dir);
+        }
+        env_map.insert("PATH".into(), path_parts.join(":"));
+    }
+
+    #[cfg(windows)]
+    {
+        let mut path_parts: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut push_path = |p: &str| {
+            let trimmed = p.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_lowercase()) {
+                path_parts.push(trimmed.to_string());
+            }
+        };
+        if let Some(cur_path) = env_map.get("PATH").cloned().or_else(|| env_map.get("Path").cloned()) {
+            for seg in cur_path.split(';') {
+                push_path(seg);
+            }
+        }
+        if let Some(home) = dirs::home_dir() {
+            for dir in [
+                home.join("AppData/Roaming/npm"),
+                home.join("AppData/Local/pnpm"),
+                home.join(".cargo/bin"),
+                home.join(".volta/bin"),
+            ] {
+                if dir.is_dir() {
+                    push_path(&dir.to_string_lossy());
+                }
+            }
+        }
+        env_map.insert("PATH".into(), path_parts.join(";"));
+    }
+
+    env_map
+}
+
+/// 获取（并缓存）已融合用户登录 Shell 的本地构建环境变量，解决 macOS `.app` 图形启动缺少 `pnpm` / `mvn` / `node` 等 PATH 的问题
+pub fn resolved_shell_env(refresh: bool) -> HashMap<String, String> {
+    if !refresh {
+        if let Ok(guard) = shell_env_cache().lock() {
+            if let Some(cached) = guard.as_ref() {
+                return cached.clone();
+            }
+        }
+    }
+    let built = build_enriched_shell_env();
+    if let Ok(mut guard) = shell_env_cache().lock() {
+        *guard = Some(built.clone());
+    }
+    built
+}
+
+fn find_executable_in_path(tool: &str, path_var: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let sep = ';';
+    #[cfg(not(windows))]
+    let sep = ':';
+
+    #[cfg(windows)]
+    let exts = ["", ".exe", ".cmd", ".bat"];
+    #[cfg(not(windows))]
+    let exts = [""];
+
+    for dir in path_var.split(sep) {
+        if dir.trim().is_empty() {
+            continue;
+        }
+        for ext in exts {
+            let cand = Path::new(dir).join(format!("{tool}{ext}"));
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+/// 检测本机构建工具链（node / pnpm / corepack / mvn / java / git / docker），供软件设置页一键自检
+pub fn detect_local_toolchain(refresh: bool) -> LocalToolchainReport {
+    let env_map = resolved_shell_env(refresh);
+    let path_var = env_map.get("PATH").cloned().unwrap_or_default();
+    let java_home = env_map.get("JAVA_HOME").cloned().unwrap_or_default();
+    let shell = default_user_shell();
+
+    let specs: &[(&str, &[&str])] = &[
+        ("node", &["-v"]),
+        ("pnpm", &["-v"]),
+        ("corepack", &["-v"]),
+        ("mvn", &["-v"]),
+        ("java", &["-version"]),
+        ("git", &["--version"]),
+        ("docker", &["--version"]),
+    ];
+
+    let mut tools = Vec::with_capacity(specs.len());
+    for (name, ver_args) in specs {
+        let found_path = find_executable_in_path(name, &path_var);
+        let (found, path_str, version) = if let Some(bin) = found_path {
+            let mut c = std::process::Command::new(&bin);
+            c.args(*ver_args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            for (k, v) in &env_map {
+                c.env(k, v);
+            }
+            let ver = c
+                .output()
+                .ok()
+                .map(|o| {
+                    let out = String::from_utf8_lossy(&o.stdout);
+                    let err = String::from_utf8_lossy(&o.stderr);
+                    let combined = if out.trim().is_empty() { err } else { out };
+                    combined
+                        .lines()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string()
+                })
+                .unwrap_or_default();
+            (true, bin.to_string_lossy().to_string(), ver)
+        } else {
+            (false, String::new(), String::new())
+        };
+        tools.push(LocalToolStatus {
+            name: (*name).to_string(),
+            found,
+            path: path_str,
+            version,
+        });
+    }
+
+    LocalToolchainReport {
+        shell,
+        path: path_var,
+        java_home,
+        tools,
+    }
 }
 
 pub fn default_version() -> String {
@@ -685,6 +1056,11 @@ pub async fn run_local_shell(
     cancel: Option<&CancellationToken>,
     log_cb: Option<LogCallback>,
 ) -> CoreResult<()> {
+    // 在独立阻塞线程池解析用户登录 Shell 环境变量，避免阻塞 Tokio 运行时
+    let base_env = tokio::task::spawn_blocking(|| resolved_shell_env(false))
+        .await
+        .unwrap_or_else(|_| std::env::vars().collect());
+
     #[cfg(windows)]
     let mut cmd = {
         let mut c = Command::new("cmd");
@@ -694,13 +1070,17 @@ pub async fn run_local_shell(
     #[cfg(not(windows))]
     let mut cmd = {
         let mut c = Command::new("bash");
-        c.args(["-lc", command]);
+        c.args(["-c", command]);
         c
     };
 
     cmd.current_dir(cwd)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (k, v) in &base_env {
+        cmd.env(k, v);
+    }
     for (k, v) in extra_env {
         cmd.env(k, v);
     }
@@ -1275,10 +1655,20 @@ pub async fn deploy_services(
                 .run_script(&cmd_str, true, cancel, log_cb.clone())
                 .await?;
             if out.exit_code != 0 {
+                let detail = if !out.stderr.trim().is_empty() {
+                    out.stderr.trim().to_string()
+                } else {
+                    out.stdout
+                        .lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("未知错误")
+                        .trim()
+                        .to_string()
+                };
                 return Err(CoreError::Ssh(format!(
                     "[{}] 远端发布失败: {}",
-                    svc.id,
-                    out.stderr.trim()
+                    svc.id, detail
                 )));
             }
         } else {
@@ -1332,10 +1722,20 @@ pub async fn deploy_services(
                 .run_script(&cmd_str, true, cancel, log_cb.clone())
                 .await?;
             if out.exit_code != 0 {
+                let detail = if !out.stderr.trim().is_empty() {
+                    out.stderr.trim().to_string()
+                } else {
+                    out.stdout
+                        .lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("未知错误")
+                        .trim()
+                        .to_string()
+                };
                 return Err(CoreError::Ssh(format!(
                     "[{}] 远端前端发布失败: {}",
-                    svc.id,
-                    out.stderr.trim()
+                    svc.id, detail
                 )));
             }
         }
@@ -1831,5 +2231,34 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("冲突"));
+    }
+
+    #[test]
+    fn shell_env_and_toolchain_probe_populate_path() {
+        let env_map = resolved_shell_env(true);
+        let path_val = env_map.get("PATH").cloned().unwrap_or_default();
+        assert!(!path_val.is_empty(), "resolved PATH should not be empty");
+        let report = detect_local_toolchain(false);
+        assert!(!report.path.is_empty());
+        assert_eq!(report.tools.len(), 7);
+    }
+
+    #[tokio::test]
+    async fn local_shell_runs_nested_command_with_resolved_path() {
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let lines_cb = lines.clone();
+        let cb: LogCallback = Arc::new(move |line: &str| {
+            lines_cb.lock().unwrap().push(line.to_string());
+        });
+        let cwd = std::env::temp_dir();
+        #[cfg(not(windows))]
+        let cmd = "sh -c 'echo DEPLOYDECK_SHELL_OK && echo $PATH'";
+        #[cfg(windows)]
+        let cmd = "echo DEPLOYDECK_SHELL_OK";
+        run_local_shell(cmd, &cwd, &HashMap::new(), None, Some(cb))
+            .await
+            .unwrap();
+        let out = lines.lock().unwrap().join("\n");
+        assert!(out.contains("DEPLOYDECK_SHELL_OK"));
     }
 }

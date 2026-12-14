@@ -9,9 +9,10 @@ interface Props {
   server: Server | null;
   settings: AppSettings | null;
   onClose: () => void;
+  onToast?: (msg: string, type?: "ok" | "err") => void;
 }
 
-export const TerminalModal: React.FC<Props> = ({ server, settings, onClose }) => {
+export const TerminalModal: React.FC<Props> = ({ server, settings, onClose, onToast }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<"connecting" | "connected" | "closed">("connecting");
   const [reconnectSeq, setReconnectSeq] = useState(0);
@@ -96,13 +97,19 @@ export const TerminalModal: React.FC<Props> = ({ server, settings, onClose }) =>
         custom_cmd: settings?.external_terminal_cmd,
       });
     } catch (e: any) {
-      alert(e?.message || String(e));
+      onToast?.(e?.message || String(e), "err");
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-5 backdrop-blur-xs">
-      <div className="flex h-[82vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-[#080c14] shadow-2xl">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-5 backdrop-blur-xs"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="flex h-[82vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-[#080c14] shadow-2xl"
+      >
         <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2.5">
           <div className="flex items-center gap-2.5 text-sm">
             <TermIcon className="h-4 w-4 text-sky-400" />
