@@ -8,8 +8,8 @@ use uuid::Uuid;
 
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
-    AppSettings, BackupBundle, Environment, HistoryEntry, RemoteApiSettings, Server, Service,
-    StateSnapshot, Workflow, WorkflowStep, Workspace,
+    AppSettings, BackupBundle, CommandSnippet, Environment, HistoryEntry, RemoteApiSettings,
+    Server, Service, StateSnapshot, Workflow, WorkflowStep, Workspace,
 };
 use crate::templates;
 use crate::vault::{generate_token, Vault};
@@ -72,7 +72,13 @@ impl Store {
         fs::create_dir_all(&dir)?;
         let vault = Vault::open(&dir)?;
 
-        let state = read_json_or_default::<StateSnapshot>(&dir.join("state.json"))?;
+        let mut state = read_json_or_default::<StateSnapshot>(&dir.join("state.json"))?;
+        let mut seeded_now = false;
+        if !state.snippets_seeded && state.snippets.is_empty() {
+            state.snippets = default_command_snippets();
+            state.snippets_seeded = true;
+            seeded_now = true;
+        }
         let settings = load_or_init_settings(&dir)?;
         let history = read_json_or_default::<Vec<HistoryEntry>>(&dir.join("history.json"))?;
 
@@ -88,14 +94,14 @@ impl Store {
                 history,
             }),
         };
-        store.ensure_initial_files()?;
+        store.ensure_initial_files(seeded_now)?;
         Ok(store)
     }
 
-    fn ensure_initial_files(&self) -> CoreResult<()> {
+    fn ensure_initial_files(&self, force_state_write: bool) -> CoreResult<()> {
         let guard = self.inner.read().unwrap();
         let state_path = self.data_dir.join("state.json");
-        if !state_path.exists() {
+        if force_state_write || !state_path.exists() {
             write_json_atomic(&state_path, &guard.state)?;
         }
         let settings_path = self.data_dir.join("settings.json");
@@ -882,6 +888,8 @@ impl Store {
         if input.run_user.is_empty() {
             input.run_user = "root".into();
         }
+        input.group = input.group.trim().to_string();
+        input.color = input.color.trim().to_string();
 
         let mut guard = self.inner.write().unwrap();
         let existing_idx = guard.state.servers.iter().position(|s| s.id == input.id);
@@ -1005,6 +1013,61 @@ impl Store {
         Ok(())
     }
 
+    // ---------- Command Snippets ----------
+
+    pub fn list_snippets(&self) -> Vec<CommandSnippet> {
+        self.inner.read().unwrap().state.snippets.clone()
+    }
+
+    pub fn save_snippet(&self, mut input: CommandSnippet) -> CoreResult<CommandSnippet> {
+        input.name = input.name.trim().to_string();
+        if input.name.is_empty() {
+            return Err(CoreError::BadRequest("命令片段名称不能为空".into()));
+        }
+        if input.command.trim().is_empty() {
+            return Err(CoreError::BadRequest("命令内容不能为空".into()));
+        }
+        if input.id.trim().is_empty() {
+            input.id = format!("snp-{}", &Uuid::new_v4().simple().to_string()[..8]);
+        } else {
+            validate_identifier(&input.id, "命令片段 ID")?;
+        }
+        input.group = input.group.trim().to_string();
+        input.description = input.description.trim().to_string();
+
+        let now = Utc::now();
+        input.updated_at = now;
+
+        let mut guard = self.inner.write().unwrap();
+        guard.state.snippets_seeded = true;
+        if let Some(existing) = guard
+            .state
+            .snippets
+            .iter_mut()
+            .find(|s| s.id == input.id)
+        {
+            input.created_at = existing.created_at;
+            *existing = input.clone();
+        } else {
+            input.created_at = now;
+            guard.state.snippets.push(input.clone());
+        }
+        write_json_atomic(&self.data_dir.join("state.json"), &guard.state)?;
+        Ok(input)
+    }
+
+    pub fn delete_snippet(&self, id: &str) -> CoreResult<()> {
+        let mut guard = self.inner.write().unwrap();
+        let before = guard.state.snippets.len();
+        guard.state.snippets.retain(|s| s.id != id);
+        if guard.state.snippets.len() == before {
+            return Err(CoreError::NotFound(format!("未找到命令片段: {id}")));
+        }
+        guard.state.snippets_seeded = true;
+        write_json_atomic(&self.data_dir.join("state.json"), &guard.state)?;
+        Ok(())
+    }
+
     // ---------- History ----------
 
     pub fn append_history(&self, mut entry: HistoryEntry) -> CoreResult<()> {
@@ -1098,6 +1161,96 @@ impl Store {
         write_json_atomic(&self.data_dir.join("settings.json"), &guard.settings)?;
         Ok(())
     }
+}
+
+pub fn default_command_snippets() -> Vec<CommandSnippet> {
+    let now = Utc::now();
+    let mk = |id: &str, name: &str, group: &str, command: &str, description: &str, auto_enter: bool| {
+        CommandSnippet {
+            id: id.to_string(),
+            name: name.to_string(),
+            group: group.to_string(),
+            command: command.to_string(),
+            description: description.to_string(),
+            auto_enter,
+            created_at: now,
+            updated_at: now,
+        }
+    };
+    vec![
+        mk(
+            "snp-sys-overview",
+            "系统资源概览",
+            "Linux",
+            "uname -a && uptime && free -h && df -hT",
+            "一键查看内核版本、负载、内存与磁盘占用",
+            true,
+        ),
+        mk(
+            "snp-top-mem",
+            "内存占用 Top 10",
+            "Linux",
+            "ps aux --sort=-%mem | head -n 11",
+            "排查内存消耗最高的前 10 个进程",
+            true,
+        ),
+        mk(
+            "snp-listen-ports",
+            "查看监听端口",
+            "Linux",
+            "ss -tulnp",
+            "列出本机 TCP/UDP 监听端口及对应进程",
+            true,
+        ),
+        mk(
+            "snp-disk-du",
+            "当前目录体积排行",
+            "Linux",
+            "du -h --max-depth=1 | sort -hr | head -n 15",
+            "定位磁盘空间占用最大的一级子目录",
+            true,
+        ),
+        mk(
+            "snp-journal-tail",
+            "查看 Systemd 实时日志",
+            "Systemd",
+            "journalctl -f -n 100 -u ",
+            "输入服务名后回车即可追踪实时日志",
+            false,
+        ),
+        mk(
+            "snp-docker-ps",
+            "Docker 容器状态",
+            "Docker",
+            "docker ps -a --format \"table {{.Names}}\\t{{.Status}}\\t{{.Ports}}\"",
+            "清晰查看所有容器的运行状态与端口映射",
+            true,
+        ),
+        mk(
+            "snp-docker-stats",
+            "Docker 资源占用",
+            "Docker",
+            "docker stats --no-stream",
+            "即时采集所有运行中容器的 CPU 与内存占用",
+            true,
+        ),
+        mk(
+            "snp-nginx-reload",
+            "校验并重载 Nginx",
+            "Nginx",
+            "nginx -t && systemctl reload nginx",
+            "先检查语法无误后再平滑重载配置",
+            true,
+        ),
+        mk(
+            "snp-nginx-errlog",
+            "Nginx 错误日志",
+            "Nginx",
+            "tail -n 100 -f /var/log/nginx/error.log",
+            "实时追踪 Nginx 错误日志输出",
+            true,
+        ),
+    ]
 }
 
 fn default_settings(data_dir: &Path) -> AppSettings {
@@ -1220,6 +1373,9 @@ mod tests {
                 deploy_root: "/opt/prokeeper".into(),
                 gateway_port: 80,
                 run_user: "root".into(),
+                group: "测试集群".into(),
+                favorite: true,
+                color: "#3b82f6".into(),
                 tags: vec!["test".into()],
                 notes: String::new(),
                 created_at: Utc::now(),
@@ -1249,5 +1405,127 @@ mod tests {
             assert!(!wfs[0].steps.is_empty());
             assert_eq!(store.list_services(Some(&ws.id)).len(), 0);
         }
+    }
+
+    #[test]
+    fn legacy_state_backward_compat_and_server_grouping() {
+        let dir = tempdir().unwrap();
+        let legacy_json = r#"{
+            "schema_version": 1,
+            "workspaces": [],
+            "environments": [],
+            "services": [],
+            "servers": [
+                {
+                    "id": "legacy-1",
+                    "name": "旧版服务器",
+                    "host": "192.168.1.50",
+                    "port": 22,
+                    "user": "root",
+                    "auth_type": "key"
+                }
+            ],
+            "workflows": []
+        }"#;
+        fs::write(dir.path().join("state.json"), legacy_json).unwrap();
+
+        let store = Store::open(Some(dir.path().to_path_buf())).unwrap();
+        let servers = store.list_servers();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].id, "legacy-1");
+        assert_eq!(servers[0].group, "");
+        assert!(!servers[0].favorite);
+        assert_eq!(servers[0].color, "");
+
+        // 应自动填充默认命令片段
+        assert!(!store.list_snippets().is_empty());
+
+        // 更新分组、收藏、颜色并校验持久化
+        let mut updated = servers[0].clone();
+        updated.group = "生产集群".into();
+        updated.favorite = true;
+        updated.color = "#3b82f6".into();
+        let saved = store.save_server(updated).unwrap();
+        assert_eq!(saved.group, "生产集群");
+        assert!(saved.favorite);
+        assert_eq!(saved.color, "#3b82f6");
+
+        let reopened = Store::open(Some(dir.path().to_path_buf())).unwrap();
+        let reloaded = reopened.get_server_sanitized("legacy-1").unwrap();
+        assert_eq!(reloaded.group, "生产集群");
+        assert!(reloaded.favorite);
+        assert_eq!(reloaded.color, "#3b82f6");
+    }
+
+    #[test]
+    fn command_snippets_crud_and_seed_once() {
+        let dir = tempdir().unwrap();
+        let store = Store::open(Some(dir.path().to_path_buf())).unwrap();
+
+        let initial = store.list_snippets();
+        assert!(initial.len() >= 5);
+
+        let created = store
+            .save_snippet(CommandSnippet {
+                id: String::new(),
+                name: "查看磁盘 IO".into(),
+                group: "性能排查".into(),
+                command: "iostat -xz 1 3".into(),
+                description: "排查磁盘 I/O 瓶颈".into(),
+                auto_enter: true,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            })
+            .unwrap();
+        assert!(created.id.starts_with("snp-"));
+        assert_eq!(store.list_snippets().len(), initial.len() + 1);
+
+        let mut edited = created.clone();
+        edited.name = "查看磁盘 IO 详情".into();
+        edited.auto_enter = false;
+        let updated = store.save_snippet(edited).unwrap();
+        assert_eq!(updated.id, created.id);
+        assert_eq!(updated.created_at, created.created_at);
+        assert!(!updated.auto_enter);
+
+        // 删除全部片段后，重新打开 Store 不应再次灌入默认片段
+        for item in store.list_snippets() {
+            store.delete_snippet(&item.id).unwrap();
+        }
+        assert!(store.list_snippets().is_empty());
+
+        let reopened = Store::open(Some(dir.path().to_path_buf())).unwrap();
+        assert!(reopened.list_snippets().is_empty());
+    }
+
+    #[test]
+    fn server_metrics_backward_compat_deserialization() {
+        let legacy_metrics_json = r#"{
+            "server_id": "srv-1",
+            "online": true,
+            "hostname": "prod-01",
+            "uptime": "up 5 days",
+            "cpu_cores": 4,
+            "cpu_percent": 12.5,
+            "load_1": 0.4,
+            "load_5": 0.3,
+            "load_15": 0.2,
+            "mem_total_mb": 8192,
+            "mem_used_mb": 2048,
+            "mem_percent": 25.0,
+            "disk_mount": "/",
+            "disk_total_gb": 100.0,
+            "disk_used_gb": 30.0,
+            "disk_avail_gb": 70.0,
+            "disk_percent": 30.0,
+            "listening_ports": 8,
+            "collected_at": "2026-01-01T00:00:00Z"
+        }"#;
+        let parsed: crate::models::ServerMetrics =
+            serde_json::from_str(legacy_metrics_json).unwrap();
+        assert_eq!(parsed.os_name, "");
+        assert_eq!(parsed.ip_addr, "");
+        assert_eq!(parsed.net_rx_kbps, 0.0);
+        assert_eq!(parsed.net_tx_kbps, 0.0);
     }
 }

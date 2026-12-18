@@ -2,6 +2,7 @@ use russh::client::{self, Handle};
 use russh::keys::{load_secret_key, PrivateKeyWithHashAlg};
 use russh::{Channel, ChannelMsg};
 use russh_sftp::client::SftpSession;
+use russh_sftp::protocol::FileAttributes;
 use serde::Serialize;
 use std::path::Path;
 use std::sync::Arc;
@@ -37,6 +38,7 @@ impl client::Handler for ClientHandler {
     }
 }
 
+#[derive(Clone)]
 pub struct SshRunner {
     server: Server,
     timeout_sec: u64,
@@ -53,6 +55,47 @@ pub struct PtyHandle {
     pub channel: Channel<client::Msg>,
     _handle: Handle<ClientHandler>,
     _jump_handles: Vec<Handle<ClientHandler>>,
+}
+
+/// 已建立的 SSH 隧道主连接（支持复用并多路打开 direct-tcpip 转发通道，兼容跳板机）
+pub struct SshTunnelSession {
+    handle: Handle<ClientHandler>,
+    _jump_handles: Vec<Handle<ClientHandler>>,
+}
+
+impl SshTunnelSession {
+    pub async fn open_direct_tcpip(
+        &self,
+        remote_host: &str,
+        remote_port: u16,
+        originator_ip: &str,
+        originator_port: u16,
+    ) -> CoreResult<Channel<client::Msg>> {
+        self.handle
+            .channel_open_direct_tcpip(
+                remote_host,
+                remote_port as u32,
+                originator_ip,
+                originator_port as u32,
+            )
+            .await
+            .map_err(|e| {
+                CoreError::Ssh(format!(
+                    "打开 SSH 端口转发通道失败 ({remote_host}:{remote_port}): {e}"
+                ))
+            })
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.handle.is_closed()
+    }
+
+    pub async fn disconnect(self) {
+        let _ = self
+            .handle
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -438,6 +481,15 @@ impl SshRunner {
         })
     }
 
+    /// 建立用于 SSH 本地端口转发（direct-tcpip）的长连接会话
+    pub async fn open_tunnel_session(&self) -> CoreResult<SshTunnelSession> {
+        let (handle, jumps) = self.connect().await?;
+        Ok(SshTunnelSession {
+            handle,
+            _jump_handles: jumps,
+        })
+    }
+
     async fn open_sftp(
         &self,
     ) -> CoreResult<(Handle<ClientHandler>, Vec<Handle<ClientHandler>>, SftpSession)> {
@@ -672,6 +724,223 @@ impl SshRunner {
         if out.exit_code != 0 {
             return Err(CoreError::Ssh(format!(
                 "重命名远端路径失败: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
+    /// 修改远端文件/目录权限（优先原生 SFTP set_metadata，失败则自动 sudo chmod 回退）
+    pub async fn sftp_chmod(&self, remote_path: &str, mode: u32) -> CoreResult<()> {
+        let trimmed = remote_path.trim();
+        if trimmed.is_empty() {
+            return Err(CoreError::BadRequest("远端路径不能为空".into()));
+        }
+        if mode > 0o7777 {
+            return Err(CoreError::BadRequest(format!("非法权限值: {mode:o}")));
+        }
+
+        let (handle, _jumps, sftp) = self.open_sftp().await?;
+        let attrs = FileAttributes {
+            permissions: Some(mode),
+            ..Default::default()
+        };
+        let res = sftp.set_metadata(trimmed, attrs).await;
+        let _ = sftp.close().await;
+        let _ = handle
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+        if res.is_ok() {
+            return Ok(());
+        }
+
+        let out = self
+            .run_script(
+                &format!("chmod {:04o} {}", mode, shell_quote(trimmed)),
+                true,
+                None,
+                None,
+            )
+            .await?;
+        if out.exit_code != 0 {
+            return Err(CoreError::Ssh(format!(
+                "修改远端权限失败: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
+    /// 将原始字节写入远端文件（支持浏览器/Finder 拖拽直传，非 root 自动经 /tmp 提权落盘）
+    pub async fn sftp_write_bytes(&self, remote_path: &str, bytes: &[u8]) -> CoreResult<u64> {
+        let trimmed = remote_path.trim();
+        if trimmed.is_empty() || trimmed == "/" {
+            return Err(CoreError::BadRequest("目标远端文件路径非法".into()));
+        }
+
+        let (handle, _jumps, sftp) = self.open_sftp().await?;
+        let direct_res: Result<(), String> = match sftp.create(trimmed).await {
+            Ok(mut dst) => {
+                let mut write_err: Option<String> = None;
+                for chunk in bytes.chunks(256 * 1024) {
+                    if let Err(e) = dst.write_all(chunk).await {
+                        write_err = Some(e.to_string());
+                        break;
+                    }
+                }
+                if write_err.is_none() {
+                    if let Err(e) = dst.flush().await {
+                        write_err = Some(e.to_string());
+                    }
+                }
+                let _ = dst.shutdown().await;
+                write_err.map(Err).unwrap_or(Ok(()))
+            }
+            Err(e) => Err(e.to_string()),
+        };
+        let _ = sftp.close().await;
+        let _ = handle
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+
+        if direct_res.is_ok() {
+            return Ok(bytes.len() as u64);
+        }
+
+        let need_sudo = self.server.use_sudo && self.server.user != "root";
+        if !need_sudo {
+            return Err(CoreError::Ssh(format!(
+                "写入远端文件失败 ({trimmed}): {}",
+                direct_res.unwrap_err()
+            )));
+        }
+
+        let remote_dir = trimmed
+            .rsplit_once('/')
+            .map(|(d, _)| if d.is_empty() { "/" } else { d })
+            .unwrap_or("/");
+        let remote_base = trimmed
+            .rsplit_once('/')
+            .map(|(_, b)| b)
+            .unwrap_or(trimmed);
+        let staging_path = format!(
+            "/tmp/deploydeck_raw_{}_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
+            remote_base
+        );
+
+        let (handle2, _jumps2, sftp2) = self.open_sftp().await?;
+        let mut dst = sftp2
+            .create(&staging_path)
+            .await
+            .map_err(|e| CoreError::Ssh(format!("创建远端临时文件失败 ({staging_path}): {e}")))?;
+        for chunk in bytes.chunks(256 * 1024) {
+            dst.write_all(chunk)
+                .await
+                .map_err(|e| CoreError::Ssh(format!("SFTP 写入临时文件失败: {e}")))?;
+        }
+        dst.flush()
+            .await
+            .map_err(|e| CoreError::Ssh(format!("SFTP flush 失败: {e}")))?;
+        let _ = dst.shutdown().await;
+        let _ = sftp2.close().await;
+        let _ = handle2
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+
+        let mv_script = format!(
+            "mkdir -p {} && mv -f {} {} && chmod 0644 {}",
+            shell_quote(remote_dir),
+            shell_quote(&staging_path),
+            shell_quote(trimmed),
+            shell_quote(trimmed)
+        );
+        let out = self.run_script(&mv_script, true, None, None).await?;
+        if out.exit_code != 0 {
+            return Err(CoreError::Ssh(format!(
+                "远端提权落盘失败: {} {}",
+                out.stderr.trim(),
+                out.stdout.trim()
+            )));
+        }
+        Ok(bytes.len() as u64)
+    }
+
+    /// 通过 SFTP 读取远端文件原始字节（供跨主机直传或小文件流读取）
+    pub async fn sftp_read_bytes(&self, remote_path: &str, max_bytes: usize) -> CoreResult<Vec<u8>> {
+        let trimmed = remote_path.trim();
+        if trimmed.is_empty() {
+            return Err(CoreError::BadRequest("远端文件路径不能为空".into()));
+        }
+        let (handle, _jumps, sftp) = self.open_sftp().await?;
+        let mut f = sftp
+            .open(trimmed)
+            .await
+            .map_err(|e| CoreError::Ssh(format!("打开远端文件失败 ({trimmed}): {e}")))?;
+        let mut buf = Vec::new();
+        let mut chunk = vec![0u8; 256 * 1024];
+        loop {
+            let n = f
+                .read(&mut chunk)
+                .await
+                .map_err(|e| CoreError::Ssh(format!("读取远端文件失败: {e}")))?;
+            if n == 0 {
+                break;
+            }
+            if max_bytes > 0 && buf.len() + n > max_bytes {
+                let _ = sftp.close().await;
+                let _ = handle
+                    .disconnect(russh::Disconnect::ByApplication, "", "en")
+                    .await;
+                return Err(CoreError::BadRequest(format!(
+                    "文件体积超过限制（{} MB）",
+                    (max_bytes / (1024 * 1024)).max(1)
+                )));
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        let _ = sftp.close().await;
+        let _ = handle
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+        Ok(buf)
+    }
+
+    /// 创建远端空文件（文件已存在时保持原内容不被清空，失败自动回退 sudo touch）
+    pub async fn sftp_create_file(&self, remote_path: &str) -> CoreResult<()> {
+        let trimmed = remote_path.trim();
+        if trimmed.is_empty() || trimmed == "/" {
+            return Err(CoreError::BadRequest("远端文件路径非法".into()));
+        }
+        let (handle, _jumps, sftp) = self.open_sftp().await?;
+        if sftp.try_exists(trimmed).await.unwrap_or(false) {
+            let _ = sftp.close().await;
+            let _ = handle
+                .disconnect(russh::Disconnect::ByApplication, "", "en")
+                .await;
+            return Ok(());
+        }
+        let res = match sftp.create(trimmed).await {
+            Ok(mut f) => {
+                let _ = f.shutdown().await;
+                Ok(())
+            }
+            Err(e) => Err(e),
+        };
+        let _ = sftp.close().await;
+        let _ = handle
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+        if res.is_ok() {
+            return Ok(());
+        }
+
+        let out = self
+            .run_script(&format!("touch {}", shell_quote(trimmed)), true, None, None)
+            .await?;
+        if out.exit_code != 0 {
+            return Err(CoreError::Ssh(format!(
+                "创建远端文件失败: {}",
                 out.stderr.trim()
             )));
         }

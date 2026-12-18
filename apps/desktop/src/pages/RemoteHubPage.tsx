@@ -1,50 +1,36 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Terminal as XTerm } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Activity,
-  ArrowUp,
-  ChevronRight,
+  ArrowLeftRight,
   Columns2,
-  Cpu,
-  Download,
-  Edit3,
-  ExternalLink,
-  FileCode2,
-  FileText,
-  Folder,
-  FolderOpen,
-  FolderPlus,
-  HardDrive,
-  Home,
-  Link as LinkIcon,
-  Loader2,
+  CopyPlus,
+  PanelLeftOpen,
   Plus,
-  RefreshCw,
-  Save,
-  Search,
+  Radio,
   Server as ServerIcon,
-  Terminal as TermIcon,
-  Trash2,
-  Upload,
   X,
-  Zap,
 } from "lucide-react";
-import {
-  api,
-  buildTerminalWsUrl,
-  formatBytes,
-  openExternalTerminal,
-  pickFile,
-  pickSavePath,
-} from "../lib/api";
-import type {
-  AppSettings,
-  RemoteFileEntry,
-  Server,
-  ServerMetrics,
-} from "../lib/types";
+import { api } from "../lib/api";
+import type { AppSettings, CommandSnippet, Server } from "../lib/types";
 import type { ConfirmDialogOptions } from "../components/ConfirmDialog";
+import { AssetsOverview } from "../components/remote/AssetsOverview";
+import { HostSessionPane, type SessionLayout } from "../components/remote/HostSessionPane";
+import { ServerFormModal } from "../components/remote/ServerFormModal";
+import {
+  SessionTreeSidebar,
+  type OpenSessionMode,
+} from "../components/remote/SessionTreeSidebar";
+import type { RemoteClipboardFile } from "../components/remote/SftpExplorer";
+import type {
+  TerminalConnStatus,
+  TerminalPaneHandle,
+} from "../components/remote/TerminalPane";
+import {
+  HOST_COLOR_SWATCHES,
+  loadSavedTerminalFontSize,
+  loadSavedTerminalThemeId,
+  saveTerminalFontSize,
+  saveTerminalThemeId,
+} from "../components/remote/terminalThemes";
 
 interface Props {
   servers: Server[];
@@ -54,16 +40,24 @@ interface Props {
   onToast: (msg: string, type?: "ok" | "err") => void;
 }
 
-const QUICK_COMMANDS = [
-  { label: "磁盘空间", cmd: "df -h" },
-  { label: "内存占用", cmd: "free -h" },
-  { label: "监听端口", cmd: "ss -tulpn || netstat -tulpn" },
-  { label: "Docker 容器", cmd: "docker ps -a" },
-  { label: "系统负载", cmd: "uptime && ps aux --sort=-%cpu | head -n 10" },
-  { label: "Nginx 状态", cmd: "systemctl status nginx --no-pager | head -n 12" },
-];
+interface SessionTab {
+  tabId: string;
+  serverId: string;
+  initialLayout: SessionLayout;
+  layoutOverride?: { layout: SessionLayout; seq: number };
+  createdAt: number;
+}
 
-const emptyServerForm = (): Partial<Server> => ({
+interface TabContextMenu {
+  tab: SessionTab;
+  x: number;
+  y: number;
+}
+
+const LS_SIDEBAR_COLLAPSED = "dd_hexhub_sidebar_collapsed";
+const LS_RECENT_SERVERS = "dd_hexhub_recent_servers";
+
+const emptyServerForm = (defaultGroup = ""): Partial<Server> => ({
   id: "",
   name: "",
   host: "",
@@ -80,757 +74,20 @@ const emptyServerForm = (): Partial<Server> => ({
   run_user: "root",
   tags: [],
   notes: "",
+  group: defaultGroup,
+  favorite: false,
+  color: HOST_COLOR_SWATCHES[0].hex,
 });
 
-/** 单个主机多标签会话面板（HexHub 风格：终端 + SFTP 文件浏览器 + 实时监控条） */
-const HostSessionPane: React.FC<{
-  server: Server;
-  active: boolean;
-  settings: AppSettings | null;
-  onConfirm: (opts: ConfirmDialogOptions) => Promise<boolean>;
-  onToast: (msg: string, type?: "ok" | "err") => void;
-}> = ({ server, active, settings, onConfirm, onToast }) => {
-  const termContainerRef = useRef<HTMLDivElement>(null);
-  const wsRef = useRef<WebSocket | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
-  const termRef = useRef<XTerm | null>(null);
-
-  const [connStatus, setConnStatus] = useState<"connecting" | "connected" | "closed">("connecting");
-  const [reconnectSeq, setReconnectSeq] = useState(0);
-  const [layout, setLayout] = useState<"split" | "terminal" | "sftp">("split");
-  const [showSnippets, setShowSnippets] = useState(true);
-
-  // Live metrics
-  const [metrics, setMetrics] = useState<ServerMetrics | null>(null);
-  const [loadingMetrics, setLoadingMetrics] = useState(false);
-
-  // SFTP Explorer state
-  const [cwd, setCwd] = useState<string>(".");
-  const [pathInput, setPathInput] = useState<string>(".");
-  const [entries, setEntries] = useState<RemoteFileEntry[]>([]);
-  const [loadingSftp, setLoadingSftp] = useState(false);
-  const [sftpError, setSftpError] = useState<string | null>(null);
-  const [sftpSearch, setSftpSearch] = useState("");
-  const [uploading, setUploading] = useState(false);
-
-  // Remote text editor modal
-  const [editorFile, setEditorFile] = useState<{ path: string; content: string } | null>(null);
-  const [savingEditor, setSavingEditor] = useState(false);
-
-  // Mkdir / Rename prompt modal (avoiding broken window.prompt)
-  const [inputModal, setInputModal] = useState<{
-    title: string;
-    placeholder: string;
-    value: string;
-    onSubmit: (val: string) => Promise<void>;
-  } | null>(null);
-
-  // Initialize xterm + WebSocket PTY
-  useEffect(() => {
-    if (!termContainerRef.current) return;
-    setConnStatus("connecting");
-
-    const term = new XTerm({
-      cursorBlink: true,
-      fontSize: 13,
-      lineHeight: 1.25,
-      fontFamily: "JetBrains Mono, Menlo, Monaco, Consolas, monospace",
-      theme: {
-        background: "#090d16",
-        foreground: "#e2e8f0",
-        cursor: "#38bdf8",
-        selectionBackground: "rgba(56, 189, 248, 0.3)",
-      },
-    });
-    const fitAddon = new FitAddon();
-    term.loadAddon(fitAddon);
-    term.open(termContainerRef.current);
-    try {
-      fitAddon.fit();
-    } catch {}
-    term.writeln(
-      `\x1b[36m[DeployDeck SSH] 正在连接 ${server.user}@${server.host}:${server.port} ...\x1b[0m`
-    );
-
-    const wsUrl = buildTerminalWsUrl(server.id, term.cols || 100, term.rows || 30);
-    const ws = new WebSocket(wsUrl);
-    wsRef.current = ws;
-    fitRef.current = fitAddon;
-    termRef.current = term;
-
-    ws.onopen = () => {
-      setConnStatus("connected");
-      ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
-    };
-    ws.onmessage = (ev) => {
-      if (typeof ev.data === "string") term.write(ev.data);
-    };
-    ws.onclose = () => {
-      setConnStatus("closed");
-      term.writeln("\r\n\x1b[33m[会话已断开，可点击右上角「重连」恢复]\x1b[0m");
-    };
-    ws.onerror = () => setConnStatus("closed");
-
-    const dataDisp = term.onData((data) => {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "input", data }));
-      }
-    });
-
-    const ro = new ResizeObserver(() => {
-      try {
-        fitAddon.fit();
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
-        }
-      } catch {}
-    });
-    ro.observe(termContainerRef.current);
-
-    return () => {
-      ro.disconnect();
-      dataDisp.dispose();
-      try {
-        ws.close();
-      } catch {}
-      term.dispose();
-      wsRef.current = null;
-      fitRef.current = null;
-      termRef.current = null;
-    };
-  }, [server.id, reconnectSeq]);
-
-  // Refit terminal whenever tab becomes active or layout changes
-  useEffect(() => {
-    if (!active || layout === "sftp") return;
-    const t = setTimeout(() => {
-      try {
-        fitRef.current?.fit();
-        const term = termRef.current;
-        const ws = wsRef.current;
-        if (term && ws && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
-        }
-      } catch {}
-    }, 60);
-    return () => clearTimeout(t);
-  }, [active, layout, showSnippets]);
-
-  const loadMetrics = async () => {
-    setLoadingMetrics(true);
-    try {
-      const m = await api.getServerMetrics(server.id);
-      setMetrics(m);
-    } catch {
-      // silent
-    } finally {
-      setLoadingMetrics(false);
-    }
-  };
-
-  const loadSftp = async (targetPath: string) => {
-    setLoadingSftp(true);
-    setSftpError(null);
-    try {
-      const res = await api.sftpList(server.id, targetPath);
-      setCwd(res.cwd);
-      setPathInput(res.cwd);
-      setEntries(res.entries || []);
-    } catch (e: any) {
-      setSftpError(e.message || "加载 SFTP 目录失败");
-    } finally {
-      setLoadingSftp(false);
-    }
-  };
-
-  useEffect(() => {
-    loadMetrics();
-    loadSftp(".");
-  }, [server.id]);
-
-  const sendCommand = (cmd: string) => {
-    const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
-      onToast("终端未连接，请先重连", "err");
-      return;
-    }
-    ws.send(JSON.stringify({ type: "input", data: cmd + "\n" }));
-    termRef.current?.focus();
-  };
-
-  const goParentDir = () => {
-    if (!cwd || cwd === "/") return;
-    const parts = cwd.replace(/\/+$/, "").split("/");
-    parts.pop();
-    const next = parts.length <= 1 ? "/" : parts.join("/");
-    loadSftp(next);
-  };
-
-  const handleOpenFile = async (entry: RemoteFileEntry) => {
-    if (entry.is_dir) {
-      loadSftp(entry.path);
-      return;
-    }
-    try {
-      const res = await api.sftpRead(server.id, entry.path);
-      setEditorFile({ path: res.path, content: res.content });
-    } catch (e: any) {
-      onToast(e.message, "err");
-    }
-  };
-
-  const handleSaveEditor = async () => {
-    if (!editorFile) return;
-    setSavingEditor(true);
-    try {
-      await api.sftpWrite(server.id, editorFile.path, editorFile.content);
-      onToast(`已保存远端文件：${editorFile.path}`);
-      setEditorFile(null);
-      loadSftp(cwd);
-    } catch (e: any) {
-      onToast(e.message, "err");
-    } finally {
-      setSavingEditor(false);
-    }
-  };
-
-  const handleUploadLocal = async () => {
-    const localPath = await pickFile("选择要上传到当前远端目录的文件");
-    if (!localPath) return;
-    const baseName = localPath.split(/[/\\]/).pop() || "upload.bin";
-    const remotePath = cwd.endsWith("/") ? `${cwd}${baseName}` : `${cwd}/${baseName}`;
-    setUploading(true);
-    try {
-      await api.sftpUpload(server.id, localPath, remotePath);
-      onToast(`上传成功：${remotePath}`);
-      loadSftp(cwd);
-    } catch (e: any) {
-      onToast(`上传失败: ${e.message}`, "err");
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  const handleDownloadRemote = async (entry: RemoteFileEntry) => {
-    const savePath = await pickSavePath(entry.name, `下载远端文件：${entry.name}`);
-    if (!savePath) return;
-    try {
-      const res = await api.sftpDownload(server.id, entry.path, savePath);
-      onToast(`下载完成（${formatBytes(res.bytes)}）：${res.local_path}`);
-    } catch (e: any) {
-      onToast(`下载失败: ${e.message}`, "err");
-    }
-  };
-
-  const handleDeleteEntry = async (entry: RemoteFileEntry) => {
-    const ok = await onConfirm({
-      title: entry.is_dir ? "删除远端目录" : "删除远端文件",
-      message: `确认永久删除远端路径？\n${entry.path}`,
-      confirmLabel: "确认删除",
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      await api.sftpRemove(server.id, entry.path, entry.is_dir);
-      onToast(`已删除 ${entry.name}`);
-      loadSftp(cwd);
-    } catch (e: any) {
-      onToast(e.message, "err");
-    }
-  };
-
-  const filteredEntries = useMemo(() => {
-    const q = sftpSearch.trim().toLowerCase();
-    if (!q) return entries;
-    return entries.filter((e) => e.name.toLowerCase().includes(q));
-  }, [entries, sftpSearch]);
-
-  const breadcrumbs = useMemo(() => {
-    if (!cwd || cwd === ".") return [{ label: "/", path: "/" }];
-    const parts = cwd.split("/").filter(Boolean);
-    const list = [{ label: "/", path: "/" }];
-    let acc = "";
-    for (const p of parts) {
-      acc += "/" + p;
-      list.push({ label: p, path: acc });
-    }
-    return list;
-  }, [cwd]);
-
-  return (
-    <div className={active ? "flex flex-1 flex-col min-h-0 overflow-hidden" : "hidden"}>
-      {/* Session Toolbar + Live Metrics Strip */}
-      <div className="surface-panel flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs">
-        <div className="flex flex-wrap items-center gap-3 min-w-0">
-          <div className="flex items-center gap-1.5">
-            <span
-              className={`h-2 w-2 rounded-full ${
-                connStatus === "connected"
-                  ? "bg-emerald-400"
-                  : connStatus === "connecting"
-                  ? "bg-sky-400 animate-pulse"
-                  : "bg-rose-400"
-              }`}
-            />
-            <span className="font-mono font-medium">
-              {server.user}@{server.host}:{server.port}
-            </span>
-          </div>
-
-          {metrics && metrics.online && (
-            <div className="hidden xl:flex items-center gap-3 rounded-lg border border-slate-800/80 bg-slate-900/50 px-2.5 py-1 text-[11px] font-mono">
-              <span className="flex items-center gap-1 text-sky-300">
-                <Cpu className="h-3 w-3" /> CPU {metrics.cpu_percent.toFixed(0)}%
-              </span>
-              <span className="text-indigo-300">
-                RAM {metrics.mem_percent.toFixed(0)}% ({Math.round(metrics.mem_used_mb)}M)
-              </span>
-              <span className="flex items-center gap-1 text-emerald-300">
-                <HardDrive className="h-3 w-3" /> {metrics.disk_percent.toFixed(0)}%
-              </span>
-              <span className="text-muted">Load {metrics.load_1.toFixed(2)}</span>
-            </div>
-          )}
-          <button
-            onClick={loadMetrics}
-            disabled={loadingMetrics}
-            title="刷新主机资源监控"
-            className="rounded-md border border-slate-700/70 p-1 text-muted hover:bg-slate-800 hover:text-slate-100 cursor-pointer"
-          >
-            <Activity className={`h-3.5 w-3.5 ${loadingMetrics ? "animate-spin text-sky-400" : ""}`} />
-          </button>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {/* HexHub Split View Selector */}
-          <div className="inline-flex rounded-lg border border-slate-700/80 bg-slate-900/60 p-0.5 text-[11px]">
-            <button
-              onClick={() => setLayout("split")}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 cursor-pointer ${
-                layout === "split" ? "bg-sky-600 text-white" : "text-muted hover:text-slate-100"
-              }`}
-            >
-              <Columns2 className="h-3 w-3" />
-              分屏
-            </button>
-            <button
-              onClick={() => setLayout("terminal")}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 cursor-pointer ${
-                layout === "terminal" ? "bg-sky-600 text-white" : "text-muted hover:text-slate-100"
-              }`}
-            >
-              <TermIcon className="h-3 w-3" />
-              终端
-            </button>
-            <button
-              onClick={() => setLayout("sftp")}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 cursor-pointer ${
-                layout === "sftp" ? "bg-sky-600 text-white" : "text-muted hover:text-slate-100"
-              }`}
-            >
-              <FolderOpen className="h-3 w-3" />
-              文件
-            </button>
-          </div>
-
-          <button
-            onClick={() => setShowSnippets((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] cursor-pointer ${
-              showSnippets
-                ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
-                : "border-slate-700/80 text-muted hover:bg-slate-800"
-            }`}
-          >
-            <Zap className="h-3 w-3" />
-            快捷命令
-          </button>
-          <button
-            onClick={async () => {
-              try {
-                await openExternalTerminal({
-                  host: server.host,
-                  port: server.port,
-                  user: server.user,
-                  key_path: server.key_path,
-                  terminal_pref: settings?.external_terminal,
-                  custom_cmd: settings?.external_terminal_cmd,
-                });
-              } catch (e: any) {
-                onToast(e.message, "err");
-              }
-            }}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 px-2 py-1 text-[11px] hover:bg-slate-800 cursor-pointer"
-          >
-            <ExternalLink className="h-3 w-3" />
-            外部终端
-          </button>
-          <button
-            onClick={() => setReconnectSeq((n) => n + 1)}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 px-2 py-1 text-[11px] hover:bg-slate-800 cursor-pointer"
-          >
-            <RefreshCw className="h-3 w-3" />
-            重连
-          </button>
-        </div>
-      </div>
-
-      {/* Main Split Workspace: Left SSH Terminal + Right SFTP Explorer */}
-      <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* SSH Terminal Pane */}
-        <div
-          className={
-            layout === "sftp"
-              ? "hidden"
-              : layout === "terminal"
-              ? "flex flex-1 flex-col min-w-0 bg-[#090d16]"
-              : "flex flex-1 flex-col min-w-0 border-r border-slate-800/80 bg-[#090d16]"
-          }
-        >
-          {showSnippets && (
-            <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800/80 bg-[#0d1322] px-3 py-1.5 text-[11px]">
-              <span className="text-slate-500">一键执行：</span>
-              {QUICK_COMMANDS.map((q) => (
-                <button
-                  key={q.label}
-                  onClick={() => sendCommand(q.cmd)}
-                  className="rounded-md border border-slate-700/80 bg-slate-900/70 px-2 py-0.5 text-slate-300 hover:border-sky-500/60 hover:text-sky-300 cursor-pointer"
-                  title={q.cmd}
-                >
-                  {q.label}
-                </button>
-              ))}
-            </div>
-          )}
-          <div ref={termContainerRef} className="flex-1 min-h-0 p-2" />
-        </div>
-
-        {/* SFTP File Browser Pane */}
-        {layout !== "terminal" && (
-          <div
-            className={`surface-panel flex flex-col min-h-0 ${
-              layout === "sftp" ? "flex-1" : "w-[440px] xl:w-[500px] shrink-0"
-            }`}
-          >
-            {/* SFTP Path & Actions Bar */}
-            <div className="border-b border-slate-800/80 p-2.5 space-y-2 text-xs">
-              <div className="flex items-center gap-1.5">
-                <button
-                  onClick={() => loadSftp(".")}
-                  title="用户主目录"
-                  className="rounded-md border border-slate-700/80 p-1.5 hover:bg-slate-800 cursor-pointer"
-                >
-                  <Home className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  onClick={goParentDir}
-                  title="返回上级目录"
-                  className="rounded-md border border-slate-700/80 p-1.5 hover:bg-slate-800 cursor-pointer"
-                >
-                  <ArrowUp className="h-3.5 w-3.5" />
-                </button>
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    loadSftp(pathInput);
-                  }}
-                  className="flex-1"
-                >
-                  <input
-                    value={pathInput}
-                    onChange={(e) => setPathInput(e.target.value)}
-                    placeholder="输入远端路径按回车跳转..."
-                    className="w-full rounded-md border border-slate-700/80 bg-slate-950/70 px-2.5 py-1 font-mono text-[11px] outline-none focus:border-sky-500"
-                  />
-                </form>
-                <button
-                  onClick={() => loadSftp(cwd)}
-                  disabled={loadingSftp}
-                  title="刷新目录"
-                  className="rounded-md border border-slate-700/80 p-1.5 hover:bg-slate-800 cursor-pointer"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${loadingSftp ? "animate-spin text-sky-400" : ""}`} />
-                </button>
-              </div>
-
-              {/* Breadcrumbs + Action Buttons */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-0.5 overflow-x-auto text-[11px] text-muted max-w-[230px]">
-                  {breadcrumbs.slice(-4).map((b, idx) => (
-                    <React.Fragment key={b.path}>
-                      {idx > 0 && <ChevronRight className="h-3 w-3 shrink-0 opacity-50" />}
-                      <button
-                        onClick={() => loadSftp(b.path)}
-                        className="truncate rounded px-1 hover:bg-slate-800 hover:text-sky-300 cursor-pointer"
-                      >
-                        {b.label}
-                      </button>
-                    </React.Fragment>
-                  ))}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={() =>
-                      setInputModal({
-                        title: "新建远端文件夹",
-                        placeholder: "输入文件夹名称",
-                        value: "",
-                        onSubmit: async (val) => {
-                          const dirName = val.trim();
-                          if (!dirName) return;
-                          const target = cwd.endsWith("/") ? `${cwd}${dirName}` : `${cwd}/${dirName}`;
-                          await api.sftpMkdir(server.id, target);
-                          onToast(`已创建目录：${dirName}`);
-                          loadSftp(cwd);
-                        },
-                      })
-                    }
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-700/80 px-2 py-1 text-[11px] hover:bg-slate-800 cursor-pointer"
-                  >
-                    <FolderPlus className="h-3 w-3 text-amber-400" />
-                    新建目录
-                  </button>
-                  <button
-                    disabled={uploading}
-                    onClick={handleUploadLocal}
-                    className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-500 disabled:opacity-50 cursor-pointer"
-                  >
-                    {uploading ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <Upload className="h-3 w-3" />
-                    )}
-                    上传文件
-                  </button>
-                </div>
-              </div>
-
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-2 h-3 w-3 text-slate-500" />
-                <input
-                  value={sftpSearch}
-                  onChange={(e) => setSftpSearch(e.target.value)}
-                  placeholder="过滤当前目录文件..."
-                  className="w-full rounded-md border border-slate-800 bg-slate-950/50 py-1 pl-7 pr-2.5 text-[11px] outline-none focus:border-sky-500"
-                />
-              </div>
-            </div>
-
-            {/* SFTP File List */}
-            <div className="flex-1 overflow-auto">
-              {sftpError ? (
-                <div className="p-4 text-xs text-rose-300 space-y-2">
-                  <div>{sftpError}</div>
-                  <button
-                    onClick={() => loadSftp(cwd)}
-                    className="rounded border border-rose-500/40 px-2.5 py-1 hover:bg-rose-500/15 cursor-pointer"
-                  >
-                    重试连接 SFTP
-                  </button>
-                </div>
-              ) : loadingSftp && entries.length === 0 ? (
-                <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted">
-                  <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
-                  正在读取远端目录...
-                </div>
-              ) : filteredEntries.length === 0 ? (
-                <div className="py-12 text-center text-xs text-muted">目录为空或无匹配项</div>
-              ) : (
-                <div className="divide-y divide-slate-800/50 text-xs">
-                  {filteredEntries.map((entry) => (
-                    <div
-                      key={entry.path}
-                      onDoubleClick={() => handleOpenFile(entry)}
-                      className="group flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-slate-800/40"
-                    >
-                      <button
-                        onClick={() => handleOpenFile(entry)}
-                        className="flex flex-1 items-center gap-2 min-w-0 text-left cursor-pointer"
-                      >
-                        {entry.is_dir ? (
-                          <Folder className="h-4 w-4 shrink-0 text-amber-400" />
-                        ) : entry.is_symlink ? (
-                          <LinkIcon className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
-                        ) : (
-                          <FileText className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate font-mono text-[12px]">{entry.name}</div>
-                          <div className="flex items-center gap-2 text-[10px] text-muted font-mono">
-                            <span>{entry.is_dir ? "目录" : formatBytes(entry.size)}</span>
-                            <span>{entry.mode}</span>
-                            <span>{entry.modified_at}</span>
-                          </div>
-                        </div>
-                      </button>
-
-                      <div className="flex items-center gap-0.5 shrink-0 opacity-75 group-hover:opacity-100">
-                        {!entry.is_dir && (
-                          <>
-                            <button
-                              onClick={() => handleOpenFile(entry)}
-                              title="在线查看 / 编辑文本"
-                              className="rounded p-1 hover:bg-slate-700/70 text-sky-300 cursor-pointer"
-                            >
-                              <FileCode2 className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              onClick={() => handleDownloadRemote(entry)}
-                              title="下载到本地"
-                              className="rounded p-1 hover:bg-slate-700/70 text-emerald-300 cursor-pointer"
-                            >
-                              <Download className="h-3.5 w-3.5" />
-                            </button>
-                          </>
-                        )}
-                        <button
-                          onClick={() =>
-                            setInputModal({
-                              title: `重命名 ${entry.name}`,
-                              placeholder: "输入新名称",
-                              value: entry.name,
-                              onSubmit: async (val) => {
-                                const nextName = val.trim();
-                                if (!nextName || nextName === entry.name) return;
-                                const newPath = cwd.endsWith("/")
-                                  ? `${cwd}${nextName}`
-                                  : `${cwd}/${nextName}`;
-                                await api.sftpRename(server.id, entry.path, newPath);
-                                onToast("重命名成功");
-                                loadSftp(cwd);
-                              },
-                            })
-                          }
-                          title="重命名"
-                          className="rounded p-1 hover:bg-slate-700/70 text-slate-300 cursor-pointer"
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          onClick={() => handleDeleteEntry(entry)}
-                          title="删除"
-                          className="rounded p-1 hover:bg-rose-500/20 text-rose-400 cursor-pointer"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Inline Remote Text File Editor Modal */}
-      {editorFile && (
-        <div
-          onClick={() => setEditorFile(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-5 backdrop-blur-xs"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="surface-card flex h-[82vh] w-full max-w-4xl flex-col rounded-xl border border-slate-700 p-4 shadow-2xl"
-          >
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="min-w-0">
-                <div className="text-sm font-semibold">远端文件在线编辑</div>
-                <div className="truncate font-mono text-[11px] text-sky-400">{editorFile.path}</div>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  disabled={savingEditor}
-                  onClick={handleSaveEditor}
-                  className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50 cursor-pointer"
-                >
-                  {savingEditor ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Save className="h-3.5 w-3.5" />
-                  )}
-                  保存回服务器
-                </button>
-                <button
-                  onClick={() => setEditorFile(null)}
-                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-            <textarea
-              value={editorFile.content}
-              onChange={(e) => setEditorFile({ ...editorFile, content: e.target.value })}
-              spellCheck={false}
-              className="mt-3 flex-1 rounded-lg border border-slate-700 bg-[#070b12] p-3 font-mono text-xs leading-5 text-slate-200 outline-none focus:border-sky-500"
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Simple Input Modal (mkdir / rename) */}
-      {inputModal && (
-        <div
-          onClick={() => setInputModal(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="surface-card w-full max-w-sm rounded-xl border border-slate-700 p-4 space-y-3 text-xs shadow-2xl"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">{inputModal.title}</h3>
-              <button
-                onClick={() => setInputModal(null)}
-                className="rounded p-1 text-slate-400 hover:bg-slate-800 cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <input
-              autoFocus
-              value={inputModal.value}
-              onChange={(e) => setInputModal({ ...inputModal, value: e.target.value })}
-              placeholder={inputModal.placeholder}
-              onKeyDown={async (e) => {
-                if (e.key === "Enter") {
-                  try {
-                    await inputModal.onSubmit(inputModal.value);
-                    setInputModal(null);
-                  } catch (err: any) {
-                    onToast(err.message, "err");
-                  }
-                }
-              }}
-              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono outline-none focus:border-sky-500"
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => setInputModal(null)}
-                className="rounded-lg border border-slate-700 px-3 py-1.5 cursor-pointer"
-              >
-                取消
-              </button>
-              <button
-                onClick={async () => {
-                  try {
-                    await inputModal.onSubmit(inputModal.value);
-                    setInputModal(null);
-                  } catch (err: any) {
-                    onToast(err.message, "err");
-                  }
-                }}
-                className="rounded-lg bg-sky-600 px-3.5 py-1.5 font-medium text-white cursor-pointer"
-              >
-                确定
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-};
+function loadRecentServers(): string[] {
+  try {
+    const raw = localStorage.getItem(LS_RECENT_SERVERS);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
 
 export const RemoteHubPage: React.FC<Props> = ({
   servers,
@@ -839,91 +96,404 @@ export const RemoteHubPage: React.FC<Props> = ({
   onConfirm,
   onToast,
 }) => {
-  // Opened session tabs: each stores { tabId, serverId }
-  const [tabs, setTabs] = useState<Array<{ tabId: string; serverId: string }>>([]);
-  const [activeTabId, setActiveTabId] = useState<string>("assets");
-
-  // Assets view filters
-  const [search, setSearch] = useState("");
-  const [activeTag, setActiveTag] = useState<string>("all");
-
-  // Add/Edit server modal
-  const [showModal, setShowModal] = useState(false);
-  const [editing, setEditing] = useState<Partial<Server>>(emptyServerForm());
-  const [tagsInput, setTagsInput] = useState("");
-  const [isEditMode, setIsEditMode] = useState(false);
-
-  const allTags = useMemo(() => {
-    const set = new Set<string>();
-    servers.forEach((s) => (s.tags || []).forEach((t) => set.add(t)));
-    return Array.from(set);
-  }, [servers]);
-
-  const filteredServers = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return servers.filter((s) => {
-      if (activeTag !== "all" && !(s.tags || []).includes(activeTag)) return false;
-      if (!q) return true;
-      return (
-        s.name.toLowerCase().includes(q) ||
-        s.host.toLowerCase().includes(q) ||
-        s.user.toLowerCase().includes(q) ||
-        (s.tags || []).some((t) => t.toLowerCase().includes(q))
-      );
-    });
-  }, [servers, search, activeTag]);
-
-  const openSession = (srv: Server) => {
-    const existing = tabs.find((t) => t.serverId === srv.id);
-    if (existing) {
-      setActiveTabId(existing.tabId);
-      return;
+  // Collapsible Left Session Tree Sidebar
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(LS_SIDEBAR_COLLAPSED) === "1";
+    } catch {
+      return false;
     }
-    const tabId = `sess-${srv.id}-${Date.now()}`;
-    setTabs((prev) => [...prev, { tabId, serverId: srv.id }]);
-    setActiveTabId(tabId);
-  };
+  });
 
-  const closeTab = (tabId: string) => {
-    setTabs((prev) => {
-      const next = prev.filter((t) => t.tabId !== tabId);
-      if (activeTabId === tabId) {
-        setActiveTabId(next[next.length - 1]?.tabId || "assets");
+  // Multi-tab session state (supports concurrent duplicate tabs per host!)
+  const [tabs, setTabs] = useState<SessionTab[]>([]);
+  const [activeTabId, setActiveTabId] = useState<string>("assets");
+  const [tabStatuses, setTabStatuses] = useState<Record<string, TerminalConnStatus>>({});
+  const [tabCtxMenu, setTabCtxMenu] = useState<TabContextMenu | null>(null);
+  const tabCtxMenuRef = useRef<HTMLDivElement>(null);
+
+  // Dual-Terminal Split View
+  const [splitEnabled, setSplitEnabled] = useState(false);
+  const [secondaryTabId, setSecondaryTabId] = useState<string | null>(null);
+
+  // Command Broadcast Mode
+  const [broadcastEnabled, setBroadcastEnabled] = useState(false);
+  const [broadcastTabIds, setBroadcastTabIds] = useState<string[]>([]);
+  const [broadcastPopoverOpen, setBroadcastPopoverOpen] = useState(false);
+  const broadcastPopRef = useRef<HTMLDivElement>(null);
+
+  // Shared Terminal Theme & Font Size (persisted in localStorage)
+  const [termThemeId, setTermThemeId] = useState<string>(loadSavedTerminalThemeId);
+  const [termFontSize, setTermFontSize] = useState<number>(loadSavedTerminalFontSize);
+
+  // Shared Cross-Server SFTP Clipboard
+  const [sftpClipboard, setSftpClipboard] = useState<RemoteClipboardFile | null>(null);
+
+  // Shared Command Snippets Library
+  const [snippets, setSnippets] = useState<CommandSnippet[]>([]);
+  const [loadingSnippets, setLoadingSnippets] = useState(false);
+
+  // Recent Connections
+  const [recentServerIds, setRecentServerIds] = useState<string[]>(loadRecentServers);
+
+  // Add / Edit Server Modal
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalEditMode, setModalEditMode] = useState(false);
+  const [modalInitial, setModalInitial] = useState<Partial<Server>>(emptyServerForm());
+
+  // Imperative registry of mounted TerminalPane handles (for Broadcast & Snippets)
+  const termHandlesRef = useRef<Map<string, TerminalPaneHandle>>(new Map());
+
+  const reloadSnippets = useCallback(async () => {
+    setLoadingSnippets(true);
+    try {
+      const res = await api.listSnippets();
+      setSnippets(res.snippets || []);
+    } catch {
+      // silent on initial load
+    } finally {
+      setLoadingSnippets(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void reloadSnippets();
+  }, [reloadSnippets]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LS_SIDEBAR_COLLAPSED, sidebarCollapsed ? "1" : "0");
+    } catch {
+      // ignore
+    }
+  }, [sidebarCollapsed]);
+
+  // Close popovers on outside click / Escape
+  useEffect(() => {
+    if (!tabCtxMenu && !broadcastPopoverOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (tabCtxMenu && tabCtxMenuRef.current && !tabCtxMenuRef.current.contains(e.target as Node)) {
+        setTabCtxMenu(null);
+      }
+      if (
+        broadcastPopoverOpen &&
+        broadcastPopRef.current &&
+        !broadcastPopRef.current.contains(e.target as Node)
+      ) {
+        setBroadcastPopoverOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setTabCtxMenu(null);
+        setBroadcastPopoverOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [tabCtxMenu, broadcastPopoverOpen]);
+
+  // Clean up broadcast / secondary pointers when tabs close
+  useEffect(() => {
+    const validIds = new Set(tabs.map((t) => t.tabId));
+    setBroadcastTabIds((prev) => {
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+    if (secondaryTabId && !validIds.has(secondaryTabId)) {
+      const fallback = tabs.find((t) => t.tabId !== activeTabId)?.tabId || null;
+      setSecondaryTabId(fallback);
+    }
+    if (tabs.length === 0) {
+      setSplitEnabled(false);
+      setBroadcastEnabled(false);
+    }
+  }, [tabs, activeTabId, secondaryTabId]);
+
+  const recordRecentServer = useCallback((serverId: string) => {
+    setRecentServerIds((prev) => {
+      const next = [serverId, ...prev.filter((id) => id !== serverId)].slice(0, 8);
+      try {
+        localStorage.setItem(LS_RECENT_SERVERS, JSON.stringify(next));
+      } catch {
+        // ignore
       }
       return next;
     });
-  };
+  }, []);
 
-  const openAddModal = () => {
-    setEditing(emptyServerForm());
-    setTagsInput("");
-    setIsEditMode(false);
-    setShowModal(true);
-  };
+  const serverById = useMemo(() => new Map(servers.map((s) => [s.id, s])), [servers]);
 
-  const openEditModal = (srv: Server) => {
-    setEditing({ ...srv, password: "", key_passphrase: "" });
-    setTagsInput((srv.tags || []).join(", "));
-    setIsEditMode(true);
-    setShowModal(true);
-  };
+  const openCountByServerId = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const t of tabs) {
+      counts[t.serverId] = (counts[t.serverId] || 0) + 1;
+    }
+    return counts;
+  }, [tabs]);
 
-  const handleSaveServer = async () => {
-    try {
-      const tags = tagsInput
-        .split(/[,，]/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const payload = {
-        ...editing,
-        tags,
-        key_path: editing.auth_type === "password" ? "" : editing.key_path || "",
-        jump_host_id: editing.jump_host_id || null,
+  // Compute readable label for each tab (appends #2, #3 when multiple tabs share one host)
+  const tabLabels = useMemo(() => {
+    const seen: Record<string, number> = {};
+    const labels: Record<string, string> = {};
+    for (const t of tabs) {
+      const srv = serverById.get(t.serverId);
+      const base = srv?.name || t.serverId;
+      seen[t.serverId] = (seen[t.serverId] || 0) + 1;
+      const total = openCountByServerId[t.serverId] || 1;
+      labels[t.tabId] = total > 1 ? `${base} #${seen[t.serverId]}` : base;
+    }
+    return labels;
+  }, [tabs, serverById, openCountByServerId]);
+
+  const activeBroadcastTabIds = useMemo(() => {
+    const validIds = new Set(tabs.map((t) => t.tabId));
+    return broadcastTabIds.filter((id) => validIds.has(id));
+  }, [tabs, broadcastTabIds]);
+
+  const openSession = useCallback(
+    (
+      srv: Server,
+      mode: OpenSessionMode = "split",
+      forceNewTab = false,
+      asSplitSecondary = false
+    ) => {
+      recordRecentServer(srv.id);
+      const initialLayout: SessionLayout =
+        mode === "dual-sftp" ? "dual-sftp" : mode === "terminal" ? "terminal" : "split-h";
+
+      if (!forceNewTab && !asSplitSecondary) {
+        const existing = tabs.find((t) => t.serverId === srv.id);
+        if (existing) {
+          if (mode === "dual-sftp" || mode === "terminal") {
+            const nextLayout: SessionLayout = mode === "dual-sftp" ? "dual-sftp" : "terminal";
+            setTabs((prev) =>
+              prev.map((t) =>
+                t.tabId === existing.tabId
+                  ? {
+                      ...t,
+                      layoutOverride: {
+                        layout: nextLayout,
+                        seq: (t.layoutOverride?.seq || 0) + 1,
+                      },
+                    }
+                  : t
+              )
+            );
+          }
+          setActiveTabId(existing.tabId);
+          return;
+        }
+      }
+
+      const tabId = `sess-${srv.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const nextTab: SessionTab = {
+        tabId,
+        serverId: srv.id,
+        initialLayout,
+        createdAt: Date.now(),
       };
-      await api.saveServer(payload, isEditMode);
-      setShowModal(false);
+      setTabs((prev) => [...prev, nextTab]);
+      if (broadcastEnabled) {
+        setBroadcastTabIds((prev) => [...prev, tabId]);
+      }
+
+      if (asSplitSecondary) {
+        setSplitEnabled(true);
+        setSecondaryTabId(tabId);
+      } else {
+        setActiveTabId(tabId);
+      }
+    },
+    [tabs, broadcastEnabled, recordRecentServer]
+  );
+
+  const closeTab = useCallback(
+    (tabId: string) => {
+      termHandlesRef.current.delete(tabId);
+      setTabs((prev) => {
+        const idx = prev.findIndex((t) => t.tabId === tabId);
+        const next = prev.filter((t) => t.tabId !== tabId);
+        if (activeTabId === tabId) {
+          const replacement = next[Math.min(idx, next.length - 1)]?.tabId || "assets";
+          setActiveTabId(replacement);
+        }
+        return next;
+      });
+    },
+    [activeTabId]
+  );
+
+  const closeOtherTabs = (keepTabId: string) => {
+    setTabs((prev) => prev.filter((t) => t.tabId === keepTabId));
+    setActiveTabId(keepTabId);
+    setSplitEnabled(false);
+    setSecondaryTabId(null);
+  };
+
+  const closeAllTabs = () => {
+    termHandlesRef.current.clear();
+    setTabs([]);
+    setActiveTabId("assets");
+    setSplitEnabled(false);
+    setSecondaryTabId(null);
+    setBroadcastEnabled(false);
+    setBroadcastTabIds([]);
+  };
+
+  const handleRegisterTerminalHandle = useCallback(
+    (tabId: string, handle: TerminalPaneHandle | null) => {
+      if (handle) {
+        termHandlesRef.current.set(tabId, handle);
+      } else {
+        termHandlesRef.current.delete(tabId);
+      }
+    },
+    []
+  );
+
+  const handleConnStatusChange = useCallback((tabId: string, status: TerminalConnStatus) => {
+    setTabStatuses((prev) => (prev[tabId] === status ? prev : { ...prev, [tabId]: status }));
+  }, []);
+
+  // Command Broadcast: intercept user keystrokes from any participating terminal and fan out!
+  const handleTerminalUserInput = useCallback(
+    (sourceTabId: string, data: string): boolean => {
+      if (!broadcastEnabled) return false;
+      if (!activeBroadcastTabIds.includes(sourceTabId)) return false;
+      let sent = 0;
+      for (const tid of activeBroadcastTabIds) {
+        const handle = termHandlesRef.current.get(tid);
+        if (handle?.sendInput(data)) sent++;
+      }
+      return sent > 0;
+    },
+    [broadcastEnabled, activeBroadcastTabIds]
+  );
+
+  // Broadcast Snippet to all selected broadcast tabs (or all open tabs if broadcast off)
+  const handleBroadcastSnippet = useCallback(
+    (command: string, autoEnter: boolean) => {
+      const targets =
+        activeBroadcastTabIds.length > 0 ? activeBroadcastTabIds : tabs.map((t) => t.tabId);
+      if (targets.length === 0) {
+        onToast("暂无可广播的活跃终端会话", "err");
+        return;
+      }
+      const payload = autoEnter ? `${command}\n` : command;
+      let okCount = 0;
+      for (const tid of targets) {
+        if (termHandlesRef.current.get(tid)?.sendInput(payload)) {
+          okCount++;
+        }
+      }
+      if (okCount > 0) {
+        onToast(`已广播发送命令到 ${okCount} 个终端`);
+      } else {
+        onToast("目标终端均未处于已连接状态", "err");
+      }
+    },
+    [activeBroadcastTabIds, tabs, onToast]
+  );
+
+  const handleToggleSplit = () => {
+    if (splitEnabled) {
+      setSplitEnabled(false);
+      return;
+    }
+    if (tabs.length === 0) {
+      onToast("请先从左侧打开至少一个主机终端会话", "err");
+      return;
+    }
+    if (activeTabId === "assets") {
+      setActiveTabId(tabs[0].tabId);
+    }
+    const primary = activeTabId === "assets" ? tabs[0].tabId : activeTabId;
+    const other = tabs.find((t) => t.tabId !== primary);
+    setSecondaryTabId(other ? other.tabId : null);
+    setSplitEnabled(true);
+  };
+
+  const handleToggleBroadcastMaster = (nextOn: boolean) => {
+    if (nextOn) {
+      if (tabs.length === 0) {
+        onToast("请先打开至少一个终端会话再开启命令广播", "err");
+        return;
+      }
+      if (activeBroadcastTabIds.length === 0) {
+        setBroadcastTabIds(tabs.map((t) => t.tabId));
+      }
+      setBroadcastEnabled(true);
+    } else {
+      setBroadcastEnabled(false);
+    }
+  };
+
+  const toggleTabInBroadcast = (tabId: string) => {
+    setBroadcastTabIds((prev) =>
+      prev.includes(tabId) ? prev.filter((id) => id !== tabId) : [...prev, tabId]
+    );
+  };
+
+  const handleChangeTheme = (id: string) => {
+    setTermThemeId(id);
+    saveTerminalThemeId(id);
+  };
+
+  const handleChangeFontSize = (size: number) => {
+    const clamped = Math.min(18, Math.max(11, size));
+    setTermFontSize(clamped);
+    saveTerminalFontSize(clamped);
+  };
+
+  // Server CRUD actions
+  const openAddServerModal = (defaultGroup = "") => {
+    setModalInitial(emptyServerForm(defaultGroup));
+    setModalEditMode(false);
+    setModalOpen(true);
+  };
+
+  const openEditServerModal = (srv: Server) => {
+    setModalInitial({ ...srv, password: "", key_passphrase: "" });
+    setModalEditMode(true);
+    setModalOpen(true);
+  };
+
+  const openDuplicateServerModal = (srv: Server) => {
+    setModalInitial({
+      ...srv,
+      id: "",
+      name: `${srv.name} (副本)`,
+      password: "",
+      key_passphrase: "",
+      has_password: false,
+      has_passphrase: false,
+    });
+    setModalEditMode(false);
+    setModalOpen(true);
+  };
+
+  const handleSaveServer = async (payload: Partial<Server>, isEdit: boolean) => {
+    try {
+      await api.saveServer(payload, isEdit);
+      setModalOpen(false);
       await onRefreshAll();
-      onToast(isEditMode ? "主机配置已更新" : "已添加新主机");
+      onToast(isEdit ? "主机配置已更新" : "已添加新主机");
+    } catch (e: any) {
+      onToast(e.message, "err");
+      throw e;
+    }
+  };
+
+  const handleToggleFavorite = async (srv: Server) => {
+    try {
+      await api.saveServer({ ...srv, favorite: !srv.favorite }, true);
+      await onRefreshAll();
+      onToast(!srv.favorite ? `已收藏「${srv.name}」` : `已取消收藏「${srv.name}」`);
     } catch (e: any) {
       onToast(e.message, "err");
     }
@@ -932,14 +502,20 @@ export const RemoteHubPage: React.FC<Props> = ({
   const handleDeleteServer = async (srv: Server) => {
     const ok = await onConfirm({
       title: "删除远程主机",
-      message: `确认从主机池删除「${srv.name}」(${srv.host})？`,
+      message: `确认从主机池删除「${srv.name}」(${srv.host})？已打开的会话标签也将同步关闭。`,
       confirmLabel: "确认删除",
       danger: true,
     });
     if (!ok) return;
     try {
       await api.deleteServer(srv.id);
-      setTabs((prev) => prev.filter((t) => t.serverId !== srv.id));
+      setTabs((prev) => {
+        const next = prev.filter((t) => t.serverId !== srv.id);
+        if (prev.some((t) => t.tabId === activeTabId && t.serverId === srv.id)) {
+          setActiveTabId(next[next.length - 1]?.tabId || "assets");
+        }
+        return next;
+      });
       await onRefreshAll();
       onToast("主机已删除");
     } catch (e: any) {
@@ -947,426 +523,612 @@ export const RemoteHubPage: React.FC<Props> = ({
     }
   };
 
+  const activeTabObj = tabs.find((t) => t.tabId === activeTabId) || null;
+  const effectiveSecondaryTabId =
+    splitEnabled && secondaryTabId && secondaryTabId !== activeTabId ? secondaryTabId : null;
+  const isSplitPairVisible =
+    splitEnabled && activeTabId !== "assets" && Boolean(effectiveSecondaryTabId);
+
+  const openTabCtxMenu = (e: React.MouseEvent, tab: SessionTab) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const x = Math.min(e.clientX, window.innerWidth - 190);
+    const y = Math.min(e.clientY, window.innerHeight - 210);
+    setTabCtxMenu({ tab, x: Math.max(8, x), y: Math.max(8, y) });
+  };
+
   return (
-    <div className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">
-      {/* HexHub Multi-Tab Bar */}
-      <div className="surface-panel flex items-center justify-between gap-2 border-b px-3 pt-2">
-        <div className="flex items-center gap-1 overflow-x-auto">
-          <button
-            onClick={() => setActiveTabId("assets")}
-            className={`inline-flex items-center gap-1.5 rounded-t-lg border-x border-t px-3.5 py-2 text-xs font-medium transition cursor-pointer ${
-              activeTabId === "assets"
-                ? "border-slate-700/80 bg-[var(--bg-app)] text-sky-400"
-                : "border-transparent text-muted hover:text-slate-100"
-            }`}
-          >
-            <ServerIcon className="h-3.5 w-3.5" />
-            主机资产 ({servers.length})
-          </button>
+    <div className="surface-app flex flex-1 min-w-0 min-h-0 overflow-hidden">
+      {/* Collapsible HexHub Left Session Tree Sidebar */}
+      {!sidebarCollapsed && (
+        <SessionTreeSidebar
+          servers={servers}
+          activeTabServerId={activeTabObj?.serverId || null}
+          openCountByServerId={openCountByServerId}
+          onCollapse={() => setSidebarCollapsed(true)}
+          onOpenSession={(srv, mode, forceNew) => openSession(srv, mode, forceNew)}
+          onAddServer={(grp) => openAddServerModal(grp || "")}
+          onEditServer={openEditServerModal}
+          onDuplicateConfig={openDuplicateServerModal}
+          onToggleFavorite={(srv) => void handleToggleFavorite(srv)}
+          onDeleteServer={(srv) => void handleDeleteServer(srv)}
+        />
+      )}
 
-          {tabs.map((tab) => {
-            const srv = servers.find((s) => s.id === tab.serverId);
-            if (!srv) return null;
-            const active = activeTabId === tab.tabId;
-            return (
-              <div
-                key={tab.tabId}
-                onClick={() => setActiveTabId(tab.tabId)}
-                className={`group inline-flex items-center gap-2 rounded-t-lg border-x border-t px-3 py-2 text-xs cursor-pointer transition max-w-[200px] ${
-                  active
-                    ? "border-slate-700/80 bg-[var(--bg-app)] text-slate-100 font-medium"
-                    : "border-transparent text-muted hover:bg-slate-800/40"
-                }`}
+      {/* Main Workbench Area */}
+      <div className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">
+        {/* Browser-Style Top Multi-Tab Bar (38px) */}
+        <div className="surface-tabbar flex h-[38px] shrink-0 items-end justify-between gap-2 border-b border-subtle px-2 select-none">
+          {/* Left: Expand Sidebar + Permanent Assets Tab + Session Tabs */}
+          <div className="flex h-full flex-1 items-end gap-1 min-w-0 overflow-x-auto pt-1">
+            {sidebarCollapsed && (
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed(false)}
+                title="展开主机会话树"
+                className="hex-btn-icon mb-1 p-1.5 shrink-0"
               >
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
-                <span className="truncate">{srv.name}</span>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    closeTab(tab.tabId);
-                  }}
-                  className="rounded p-0.5 text-slate-500 hover:bg-slate-700 hover:text-slate-100 cursor-pointer"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            );
-          })}
-        </div>
+                <PanelLeftOpen className="h-4 w-4" />
+              </button>
+            )}
 
-        <button
-          onClick={openAddModal}
-          className="mb-1.5 inline-flex shrink-0 items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 cursor-pointer"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          新建主机连接
-        </button>
-      </div>
-
-      {/* Tab 0: HexHub Host Assets Hub */}
-      <div className={activeTabId === "assets" ? "flex-1 overflow-auto p-5 space-y-4" : "hidden"}>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-lg font-bold tracking-tight">远程连接工作台</h1>
-            <p className="text-xs text-muted">
-              支持多标签页并发 SSH 终端、SFTP 可视化文件互传与在线配置编辑、实时资源监控与跳板机
-            </p>
-          </div>
-          <div className="relative w-64">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-500" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索主机名、IP、分组标签..."
-              className="w-full rounded-lg border border-slate-700/80 bg-slate-900/60 py-1.5 pl-8 pr-3 text-xs outline-none focus:border-sky-500"
-            />
-          </div>
-        </div>
-
-        {allTags.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            {/* Permanent Assets Overview Tab */}
             <button
-              onClick={() => setActiveTag("all")}
-              className={`rounded-full px-3 py-1 cursor-pointer ${
-                activeTag === "all"
-                  ? "bg-sky-600 text-white"
-                  : "border border-slate-700/80 text-muted hover:text-slate-100"
+              type="button"
+              onClick={() => setActiveTabId("assets")}
+              className={`relative inline-flex h-[32px] shrink-0 items-center gap-1.5 rounded-t-[7px] border-x border-t px-3 text-[12px] transition cursor-pointer ${
+                activeTabId === "assets"
+                  ? "border-subtle bg-[var(--bg-app)] font-medium text-primary"
+                  : "border-transparent text-muted hover:bg-[var(--bg-hover)] hover:text-primary"
               }`}
             >
-              全部主机 ({servers.length})
+              {activeTabId === "assets" && (
+                <span className="absolute inset-x-0 top-0 h-[2px] rounded-t-[7px] bg-[var(--accent)]" />
+              )}
+              <ServerIcon className="h-3.5 w-3.5 text-accent" />
+              <span>资产总览</span>
+              <span className="font-mono text-[10px] text-muted">{servers.length}</span>
             </button>
-            {allTags.map((tag) => (
-              <button
-                key={tag}
-                onClick={() => setActiveTag(tag)}
-                className={`rounded-full px-3 py-1 cursor-pointer ${
-                  activeTag === tag
-                    ? "bg-sky-600 text-white"
-                    : "border border-slate-700/80 text-muted hover:text-slate-100"
-                }`}
-              >
-                #{tag}
-              </button>
-            ))}
-          </div>
-        )}
 
-        {filteredServers.length === 0 ? (
-          <div className="surface-card rounded-2xl border border-dashed py-16 text-center space-y-3">
-            <ServerIcon className="mx-auto h-10 w-10 text-slate-600" />
-            <div className="text-sm font-medium">暂无远程服务器连接</div>
-            <div className="text-xs text-muted">
-              添加 Linux 服务器后即可双击打开多标签 SSH 终端 + SFTP 文件管理器，也可供发布空间直接选用
-            </div>
-            <button
-              onClick={openAddModal}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              添加第一台主机
-            </button>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {filteredServers.map((srv) => {
-              const isOpen = tabs.some((t) => t.serverId === srv.id);
+            {/* Concurrent Host Session Tabs */}
+            {tabs.map((tab) => {
+              const srv = serverById.get(tab.serverId);
+              if (!srv) return null;
+              const isPrimary = activeTabId === tab.tabId;
+              const isSecondary = effectiveSecondaryTabId === tab.tabId && activeTabId !== "assets";
+              const status = tabStatuses[tab.tabId] || "connecting";
+              const isBroadcasted = broadcastEnabled && activeBroadcastTabIds.includes(tab.tabId);
+              const color = srv.color?.trim() || "#4f6ef7";
+
               return (
                 <div
-                  key={srv.id}
-                  onDoubleClick={() => openSession(srv)}
-                  className="surface-card group flex flex-col justify-between rounded-xl border p-4 transition hover:border-sky-500/60 hover:shadow-lg"
+                  key={tab.tabId}
+                  onClick={() => {
+                    if (isSecondary) {
+                      // Swap primary and secondary when clicking the right-split tab
+                      setSecondaryTabId(activeTabId === "assets" ? null : activeTabId);
+                    }
+                    setActiveTabId(tab.tabId);
+                  }}
+                  onContextMenu={(e) => openTabCtxMenu(e, tab)}
+                  title={`${srv.name} (${srv.user}@${srv.host}:${srv.port}) — 右键查看更多操作`}
+                  className={`group relative inline-flex h-[32px] max-w-[190px] shrink-0 items-center gap-1.5 rounded-t-[7px] border-x border-t px-2.5 text-[12px] transition cursor-pointer ${
+                    isPrimary
+                      ? "border-subtle bg-[var(--bg-panel)] font-medium text-primary"
+                      : isSecondary
+                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)] font-medium text-primary"
+                      : "border-transparent text-muted hover:bg-[var(--bg-hover)] hover:text-primary"
+                  }`}
                 >
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-sky-400">
-                          <TermIcon className="h-4 w-4" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="truncate font-semibold text-sm flex items-center gap-1.5">
-                            {srv.name}
-                            {isOpen && (
-                              <span className="h-2 w-2 rounded-full bg-emerald-400" title="已打开会话" />
-                            )}
-                          </div>
-                          <div className="truncate font-mono text-[11px] text-muted">
-                            {srv.user}@{srv.host}:{srv.port}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-0.5 shrink-0">
-                        <button
-                          onClick={() => openEditModal(srv)}
-                          title="编辑"
-                          className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100 cursor-pointer"
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          onClick={() => handleDeleteServer(srv)}
-                          title="删除"
-                          className="rounded p-1 text-slate-400 hover:bg-rose-500/15 hover:text-rose-400 cursor-pointer"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
+                  {isPrimary && (
+                    <span className="absolute inset-x-0 top-0 h-[2px] rounded-t-[7px] bg-[var(--accent)]" />
+                  )}
+                  {isSecondary && (
+                    <span className="absolute inset-x-0 top-0 h-[2px] rounded-t-[7px] bg-[var(--status-info)]" />
+                  )}
 
-                    <div className="mt-3 flex flex-wrap gap-1.5 text-[10px]">
-                      <span className="rounded bg-slate-800/80 px-2 py-0.5 text-slate-300">
-                        {srv.auth_type === "key" ? "SSH 密钥" : "密码认证"}
-                      </span>
-                      {srv.jump_host_id && (
-                        <span className="rounded bg-indigo-500/15 px-2 py-0.5 text-indigo-300">
-                          跳板机: {srv.jump_host_id}
-                        </span>
-                      )}
-                      {(srv.tags || []).map((t) => (
-                        <span key={t} className="rounded bg-sky-500/10 px-2 py-0.5 text-sky-300">
-                          #{t}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
+                  {/* Host color dot */}
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: color }}
+                  />
+                  {/* Live connection state dot */}
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      status === "connected"
+                        ? "bg-[var(--status-ok)]"
+                        : status === "connecting"
+                        ? "bg-[var(--status-info)] animate-pulse"
+                        : "bg-[var(--status-err)]"
+                    }`}
+                  />
 
-                  <div className="mt-4 flex items-center gap-2 border-t border-slate-800/70 pt-3">
-                    <button
-                      onClick={() => openSession(srv)}
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-sky-600/90 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 cursor-pointer"
-                    >
-                      <TermIcon className="h-3.5 w-3.5" />
-                      {isOpen ? "切换到会话" : "SSH + SFTP 连接"}
-                    </button>
-                    <button
-                      onClick={async () => {
-                        try {
-                          await openExternalTerminal({
-                            host: srv.host,
-                            port: srv.port,
-                            user: srv.user,
-                            key_path: srv.key_path,
-                            terminal_pref: settings?.external_terminal,
-                            custom_cmd: settings?.external_terminal_cmd,
-                          });
-                        } catch (e: any) {
-                          onToast(e.message, "err");
-                        }
-                      }}
-                      title="唤起外部终端"
-                      className="rounded-lg border border-slate-700/80 p-1.5 text-muted hover:bg-slate-800 hover:text-slate-100 cursor-pointer"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+                  <span className="truncate">{tabLabels[tab.tabId]}</span>
+
+                  {isBroadcasted && (
+                    <Radio
+                      className="h-3 w-3 shrink-0 text-[var(--status-warn)]"
+                      aria-label="参与命令广播"
+                    />
+                  )}
+                  {isSecondary && (
+                    <span className="shrink-0 whitespace-nowrap rounded bg-[var(--accent-soft)] px-1 text-[9px] text-accent">
+                      右屏
+                    </span>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      closeTab(tab.tabId);
+                    }}
+                    title="关闭会话标签"
+                    className="hex-btn-icon ml-0.5 p-0.5 opacity-60 group-hover:opacity-100"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
                 </div>
               );
             })}
           </div>
-        )}
-      </div>
 
-      {/* Live Multi-Tab Host Sessions (kept mounted to preserve SSH PTY state) */}
-      {tabs.map((tab) => {
-        const srv = servers.find((s) => s.id === tab.serverId);
-        if (!srv) return null;
-        return (
-          <HostSessionPane
-            key={tab.tabId}
-            server={srv}
-            active={activeTabId === tab.tabId}
-            settings={settings}
-            onConfirm={onConfirm}
-            onToast={onToast}
-          />
-        );
-      })}
+          {/* Right Controls: Multi-Terminal Split View + Command Broadcast + Quick Add */}
+          <div className="flex items-center gap-1.5 pb-1 shrink-0">
+            {/* Dual-Terminal Split View Toggle */}
+            <button
+              type="button"
+              onClick={handleToggleSplit}
+              title="双终端并排分屏（同时查看并操作两个会话）"
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition cursor-pointer ${
+                splitEnabled
+                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-accent"
+                  : "border-subtle bg-[var(--bg-panel)] text-secondary hover:bg-[var(--bg-hover)] hover:text-primary"
+              }`}
+            >
+              <Columns2 className="h-3.5 w-3.5" />
+              <span>双终端分屏</span>
+            </button>
 
-      {/* Add / Edit Server Modal */}
-      {showModal && (
-        <div
-          onClick={() => setShowModal(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="surface-card max-h-[90vh] w-full max-w-xl overflow-auto rounded-xl border border-slate-700 p-5 shadow-2xl text-xs space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold">
-                {isEditMode ? "编辑远程主机" : "新建远程主机连接"}
-              </h3>
+            {/* Command Broadcast Mode Toggle & Target Selector Popover */}
+            <div ref={broadcastPopRef} className="relative">
               <button
-                onClick={() => setShowModal(false)}
-                className="rounded-md p-1 text-slate-400 hover:bg-slate-800 cursor-pointer"
+                type="button"
+                onClick={() => setBroadcastPopoverOpen((v) => !v)}
+                title="命令广播模式（同步输入到多个终端）"
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition cursor-pointer ${
+                  broadcastEnabled
+                    ? "border-[var(--status-warn-border)] bg-[var(--status-warn-soft)] text-[var(--status-warn-text)]"
+                    : "border-subtle bg-[var(--bg-panel)] text-secondary hover:bg-[var(--bg-hover)] hover:text-primary"
+                }`}
               >
-                <X className="h-4 w-4" />
+                <Radio className={`h-3.5 w-3.5 ${broadcastEnabled ? "animate-pulse" : ""}`} />
+                <span>
+                  命令广播
+                  {broadcastEnabled ? ` (${activeBroadcastTabIds.length})` : ""}
+                </span>
               </button>
-            </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-muted">主机名称 *</label>
-                <input
-                  value={editing.name || ""}
-                  onChange={(e) => setEditing({ ...editing, name: e.target.value })}
-                  placeholder="例如：阿里云测试机"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 outline-none focus:border-sky-500"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-muted">分组标签（逗号分隔）</label>
-                <input
-                  value={tagsInput}
-                  onChange={(e) => setTagsInput(e.target.value)}
-                  placeholder="测试, 阿里云, 网关"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 outline-none focus:border-sky-500"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-muted">主机 IP / 域名 *</label>
-                <input
-                  value={editing.host || ""}
-                  onChange={(e) => setEditing({ ...editing, host: e.target.value })}
-                  placeholder="8.130.119.12"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono outline-none focus:border-sky-500"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="mb-1 block text-muted">端口</label>
-                  <input
-                    type="number"
-                    value={editing.port || 22}
-                    onChange={(e) => setEditing({ ...editing, port: Number(e.target.value) || 22 })}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-muted">用户名</label>
-                  <input
-                    value={editing.user || "root"}
-                    onChange={(e) => setEditing({ ...editing, user: e.target.value })}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono outline-none"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-muted">认证方式</label>
-                <select
-                  value={editing.auth_type || "key"}
-                  onChange={(e) => {
-                    const nextType = e.target.value;
-                    setEditing({
-                      ...editing,
-                      auth_type: nextType,
-                      key_path: nextType === "password" ? "" : editing.key_path || "~/.ssh/id_ed25519",
-                    });
-                  }}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 outline-none"
-                >
-                  <option value="key">SSH 私钥</option>
-                  <option value="password">密码</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-muted">跳板机（可选）</label>
-                <select
-                  value={editing.jump_host_id || ""}
-                  onChange={(e) => setEditing({ ...editing, jump_host_id: e.target.value })}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 outline-none"
-                >
-                  <option value="">直连（无跳板机）</option>
-                  {servers
-                    .filter((s) => s.id !== editing.id)
-                    .map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} ({s.host})
-                      </option>
-                    ))}
-                </select>
-              </div>
-
-              {editing.auth_type === "key" ? (
-                <>
-                  <div className="col-span-2">
-                    <label className="mb-1 block text-muted">私钥文件路径</label>
-                    <div className="flex gap-2">
-                      <input
-                        value={editing.key_path || ""}
-                        onChange={(e) => setEditing({ ...editing, key_path: e.target.value })}
-                        placeholder="~/.ssh/id_ed25519"
-                        className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const f = await pickFile("选择 SSH 私钥文件");
-                          if (f) setEditing({ ...editing, key_path: f });
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 hover:bg-slate-800 cursor-pointer"
-                      >
-                        <FolderOpen className="h-3.5 w-3.5" />
-                        浏览
-                      </button>
+              {broadcastPopoverOpen && (
+                <div className="surface-popover absolute right-0 top-full z-40 mt-1.5 w-72 rounded-lg border p-3 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between border-b border-subtle pb-2">
+                    <div>
+                      <div className="text-[12px] font-semibold text-primary">命令广播模式</div>
+                      <div className="text-[10.5px] text-muted">
+                        输入将同步发送至所有勾选终端
+                      </div>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleBroadcastMaster(!broadcastEnabled)}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
+                        broadcastEnabled
+                          ? "bg-[var(--status-warn)] text-black"
+                          : "bg-[var(--accent)] text-white"
+                      }`}
+                    >
+                      {broadcastEnabled ? "已开启" : "开启"}
+                    </button>
                   </div>
-                  <div className="col-span-2">
-                    <label className="mb-1 block text-muted">
-                      私钥口令 / sudo 密码（AES-256-GCM 加密存储）
-                    </label>
-                    <input
-                      type="password"
-                      value={editing.key_passphrase || ""}
-                      onChange={(e) => setEditing({ ...editing, key_passphrase: e.target.value })}
-                      placeholder={editing.has_passphrase ? "已加密保存（留空不变）" : "无口令可留空"}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 outline-none"
-                    />
-                  </div>
-                </>
-              ) : (
-                <div className="col-span-2">
-                  <label className="mb-1 block text-muted">SSH 登录密码（AES-256-GCM 本地加密）</label>
-                  <input
-                    type="password"
-                    value={editing.password || ""}
-                    onChange={(e) => setEditing({ ...editing, password: e.target.value })}
-                    placeholder={editing.has_password ? "已加密保存（留空不变）" : "输入 SSH 密码"}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 outline-none"
-                  />
+
+                  {tabs.length === 0 ? (
+                    <div className="py-4 text-center text-[11px] text-muted">
+                      暂无已打开的终端标签
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex items-center justify-between text-[10.5px] text-muted">
+                        <span>选择参与广播的终端 ({activeBroadcastTabIds.length}/{tabs.length})</span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setBroadcastTabIds(tabs.map((t) => t.tabId))}
+                            className="text-accent hover:underline cursor-pointer"
+                          >
+                            全选
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setBroadcastTabIds([])}
+                            className="text-muted hover:text-primary cursor-pointer"
+                          >
+                            清空
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="max-h-48 overflow-y-auto space-y-1">
+                        {tabs.map((t) => {
+                          const srv = serverById.get(t.serverId);
+                          if (!srv) return null;
+                          const checked = activeBroadcastTabIds.includes(t.tabId);
+                          const st = tabStatuses[t.tabId] || "connecting";
+                          return (
+                            <label
+                              key={t.tabId}
+                              className={`flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 cursor-pointer ${
+                                checked
+                                  ? "border-[var(--status-warn-border)] bg-[var(--status-warn-soft)]"
+                                  : "border-subtle hover:bg-[var(--bg-hover)]"
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleTabInBroadcast(t.tabId)}
+                                />
+                                <span
+                                  className="h-2 w-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: srv.color || "#4f6ef7" }}
+                                />
+                                <span className="truncate text-[11.5px] text-primary">
+                                  {tabLabels[t.tabId]}
+                                </span>
+                              </div>
+                              <span
+                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                  st === "connected"
+                                    ? "bg-[var(--status-ok)]"
+                                    : st === "connecting"
+                                    ? "bg-[var(--status-info)]"
+                                    : "bg-[var(--status-err)]"
+                                }`}
+                              />
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
-
-              <div className="col-span-2">
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={!!editing.use_sudo}
-                    onChange={(e) => setEditing({ ...editing, use_sudo: e.target.checked })}
-                    className="accent-sky-500"
-                  />
-                  非 root 登录时自动启用 sudo 提权
-                </label>
-              </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
+            {sidebarCollapsed && (
               <button
-                onClick={() => setShowModal(false)}
-                className="rounded-lg border border-slate-700 px-3.5 py-1.5 hover:bg-slate-800 cursor-pointer"
+                type="button"
+                onClick={() => openAddServerModal()}
+                title="新建主机连接"
+                className="hex-btn-primary px-2 py-1 text-[11px]"
               >
-                取消
+                <Plus className="h-3.5 w-3.5" />
+                新建主机
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* High-Visibility Broadcast Warning Banner */}
+        {broadcastEnabled && activeTabId !== "assets" && (
+          <div className="flex h-[28px] shrink-0 items-center justify-between gap-2 border-b border-[var(--status-warn-border)] bg-[var(--status-warn-soft)] px-3 text-[11px] text-[var(--status-warn-text)]">
+            <div className="flex items-center gap-2 min-w-0">
+              <Radio className="h-3.5 w-3.5 shrink-0 animate-pulse" />
+              <span className="font-semibold shrink-0">
+                命令广播已激活（{activeBroadcastTabIds.length} 个终端同步接收输入）
+              </span>
+              <span className="hidden md:inline truncate opacity-85">
+                {activeBroadcastTabIds.map((id) => tabLabels[id]).filter(Boolean).join(" · ")}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setBroadcastPopoverOpen(true)}
+                className="underline hover:opacity-80 cursor-pointer"
+              >
+                调整目标
               </button>
               <button
-                onClick={handleSaveServer}
-                className="rounded-lg bg-sky-600 px-4 py-1.5 font-semibold text-white hover:bg-sky-500 cursor-pointer"
+                type="button"
+                onClick={() => setBroadcastEnabled(false)}
+                className="rounded bg-[var(--status-warn)] px-2 py-0.5 text-[10.5px] font-semibold text-black hover:opacity-90 cursor-pointer"
               >
-                保存主机
+                停止广播
               </button>
             </div>
           </div>
+        )}
+
+        {/* Tab 0: HexHub Assets Overview */}
+        <div
+          className={
+            activeTabId === "assets"
+              ? "flex flex-1 flex-col min-h-0 min-w-0 overflow-hidden"
+              : "hidden"
+          }
+        >
+          <AssetsOverview
+            servers={servers}
+            settings={settings}
+            recentServerIds={recentServerIds}
+            openCountByServerId={openCountByServerId}
+            onOpenSession={(srv, mode, forceNew) => openSession(srv, mode, forceNew)}
+            onAddServer={(grp) => openAddServerModal(grp || "")}
+            onEditServer={openEditServerModal}
+            onToggleFavorite={(srv) => void handleToggleFavorite(srv)}
+            onDeleteServer={(srv) => void handleDeleteServer(srv)}
+            onToast={onToast}
+          />
+        </div>
+
+        {/* Live Mounted Multi-Tab Host Sessions (stable DOM keys prevent WS reconnects on tab/split switch!) */}
+        <div
+          className={
+            activeTabId === "assets"
+              ? "hidden"
+              : "flex flex-1 min-h-0 min-w-0 overflow-hidden"
+          }
+        >
+          {tabs.map((tab) => {
+            const srv = serverById.get(tab.serverId);
+            if (!srv) return null;
+            const isPrimary = activeTabId === tab.tabId;
+            const isSecondary = effectiveSecondaryTabId === tab.tabId;
+            const isVisible = activeTabId !== "assets" && (isPrimary || isSecondary);
+
+            return (
+              <div
+                key={tab.tabId}
+                className={
+                  !isVisible
+                    ? "hidden"
+                    : splitEnabled
+                    ? `flex flex-1 flex-col min-h-0 min-w-0 overflow-hidden ${
+                        isPrimary ? "order-1 border-r border-subtle" : "order-2"
+                      }`
+                    : "flex flex-1 flex-col min-h-0 min-w-0 overflow-hidden"
+                }
+              >
+                {/* Split View Pane Header */}
+                {splitEnabled && isVisible && (
+                  <div className="surface-tabbar flex h-[28px] shrink-0 items-center justify-between gap-2 border-b border-subtle px-2.5 text-[11px]">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className="h-2 w-2 rounded-full shrink-0"
+                        style={{ backgroundColor: srv.color || "#4f6ef7" }}
+                      />
+                      <span className="font-semibold text-primary truncate">
+                        {isPrimary ? "左侧主屏" : "右侧分屏"}：{tabLabels[tab.tabId]}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {isSecondary && (
+                        <>
+                          <select
+                            value={tab.tabId}
+                            onChange={(e) => setSecondaryTabId(e.target.value)}
+                            className="hex-input py-0 px-1.5 text-[10.5px] h-5"
+                          >
+                            {tabs
+                              .filter((t) => t.tabId !== activeTabId)
+                              .map((t) => (
+                                <option key={t.tabId} value={t.tabId}>
+                                  {tabLabels[t.tabId]}
+                                </option>
+                              ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const prevPrimary = activeTabId;
+                              setActiveTabId(tab.tabId);
+                              setSecondaryTabId(prevPrimary);
+                            }}
+                            title="左右互换分屏"
+                            className="hex-btn-icon p-0.5"
+                          >
+                            <ArrowLeftRight className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSplitEnabled(false)}
+                            title="退出双终端分屏"
+                            className="hex-btn-icon p-0.5"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <HostSessionPane
+                  tabId={tab.tabId}
+                  server={srv}
+                  allServers={servers}
+                  visible={isVisible}
+                  compact={isSplitPairVisible}
+                  initialLayout={tab.initialLayout}
+                  layoutOverride={tab.layoutOverride}
+                  settings={settings}
+                  themeId={termThemeId}
+                  fontSize={termFontSize}
+                  onChangeTheme={handleChangeTheme}
+                  onChangeFontSize={handleChangeFontSize}
+                  snippets={snippets}
+                  loadingSnippets={loadingSnippets}
+                  onReloadSnippets={reloadSnippets}
+                  clipboard={sftpClipboard}
+                  onCopyToClipboard={setSftpClipboard}
+                  onClearClipboard={() => setSftpClipboard(null)}
+                  broadcastEnabled={broadcastEnabled}
+                  isBroadcastMember={activeBroadcastTabIds.includes(tab.tabId)}
+                  broadcastTargetCount={
+                    broadcastEnabled ? activeBroadcastTabIds.length : tabs.length > 1 ? tabs.length : 0
+                  }
+                  onTerminalUserInput={handleTerminalUserInput}
+                  onBroadcastSnippet={handleBroadcastSnippet}
+                  onRegisterTerminalHandle={handleRegisterTerminalHandle}
+                  onConnStatusChange={handleConnStatusChange}
+                  onConfirm={onConfirm}
+                  onToast={onToast}
+                />
+              </div>
+            );
+          })}
+
+          {/* Split View Placeholder Right Slot (when splitEnabled is ON with only 1 open tab) */}
+          {splitEnabled && activeTabId !== "assets" && !effectiveSecondaryTabId && (
+            <div className="order-2 surface-panel flex flex-1 flex-col items-center justify-center p-6 text-center space-y-3 min-w-0">
+              <Columns2 className="h-8 w-8 text-accent opacity-70" />
+              <div className="space-y-1">
+                <div className="text-[13px] font-semibold text-primary">选择右侧分屏终端</div>
+                <div className="text-[11.5px] text-muted">
+                  复制当前主机新会话，或选择任意主机在右侧并排打开
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {activeTabObj && serverById.get(activeTabObj.serverId) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const curSrv = serverById.get(activeTabObj.serverId);
+                      if (curSrv) openSession(curSrv, "terminal", true, true);
+                    }}
+                    className="hex-btn-primary"
+                  >
+                    <CopyPlus className="h-3.5 w-3.5" />
+                    复制当前主机到右屏
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSplitEnabled(false)}
+                  className="hex-btn-ghost"
+                >
+                  退出分屏
+                </button>
+              </div>
+              {servers.length > 0 && (
+                <div className="w-full max-w-sm pt-2">
+                  <div className="mb-1.5 text-[10.5px] text-muted">快速打开主机到右侧分屏</div>
+                  <div className="flex flex-wrap justify-center gap-1.5">
+                    {servers.slice(0, 8).map((srv) => (
+                      <button
+                        key={srv.id}
+                        type="button"
+                        onClick={() => openSession(srv, "terminal", true, true)}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-subtle bg-[var(--bg-card)] px-2.5 py-1 text-[11px] text-primary hover:border-[var(--accent-border)] cursor-pointer"
+                      >
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: srv.color || "#4f6ef7" }}
+                        />
+                        {srv.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Tab Right-Click Context Menu */}
+      {tabCtxMenu && (
+        <div
+          ref={tabCtxMenuRef}
+          style={{ left: tabCtxMenu.x, top: tabCtxMenu.y }}
+          className="surface-popover fixed z-50 w-44 rounded-lg border py-1 text-[11.5px]"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              const srv = serverById.get(tabCtxMenu.tab.serverId);
+              if (srv) openSession(srv, "split", true);
+              setTabCtxMenu(null);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            <CopyPlus className="h-3.5 w-3.5 text-accent" />
+            复制会话标签
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const target = tabCtxMenu.tab.tabId;
+              if (target === activeTabId) {
+                handleToggleSplit();
+              } else {
+                setSecondaryTabId(target);
+                setSplitEnabled(true);
+              }
+              setTabCtxMenu(null);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            <Columns2 className="h-3.5 w-3.5 text-[var(--status-info-text)]" />
+            设为右侧分屏
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              toggleTabInBroadcast(tabCtxMenu.tab.tabId);
+              if (!broadcastEnabled) setBroadcastEnabled(true);
+              setTabCtxMenu(null);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            <Radio className="h-3.5 w-3.5 text-[var(--status-warn)]" />
+            {activeBroadcastTabIds.includes(tabCtxMenu.tab.tabId) ? "移出命令广播" : "加入命令广播"}
+          </button>
+          <div className="my-1 border-t border-subtle" />
+          <button
+            type="button"
+            onClick={() => {
+              closeOtherTabs(tabCtxMenu.tab.tabId);
+              setTabCtxMenu(null);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-secondary hover:bg-[var(--bg-hover)] hover:text-primary cursor-pointer"
+          >
+            关闭其他标签
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              closeAllTabs();
+              setTabCtxMenu(null);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[var(--status-err-text)] hover:bg-[var(--status-err-soft)] cursor-pointer"
+          >
+            关闭全部标签
+          </button>
         </div>
       )}
+
+      {/* Enhanced HexHub Server Add / Edit Modal */}
+      <ServerFormModal
+        open={modalOpen}
+        isEditMode={modalEditMode}
+        initialServer={modalInitial}
+        existingServers={servers}
+        onClose={() => setModalOpen(false)}
+        onSave={handleSaveServer}
+      />
     </div>
   );
 };

@@ -1,5 +1,7 @@
 use deploydeck_core::{vault::generate_token, DeployEngine};
-use deploydeck_server::{start_embedded_server, transfer::TransferHub, AppState};
+use deploydeck_server::{
+    start_embedded_server, transfer::TransferHub, tunnels::TunnelManager, AppState,
+};
 use serde::Serialize;
 use std::process::Command;
 use std::sync::Mutex;
@@ -12,6 +14,7 @@ use tauri::{
 struct DesktopRuntime {
     engine: DeployEngine,
     transfer: TransferHub,
+    tunnels: TunnelManager,
     desktop_token: String,
     server_info: Mutex<ServerBinding>,
 }
@@ -71,6 +74,7 @@ async fn reload_embedded_server(
     let app_state = AppState {
         engine: runtime.engine.clone(),
         transfer: runtime.transfer.clone(),
+        tunnels: runtime.tunnels.clone(),
         desktop_token: runtime.desktop_token.clone(),
         mode: "desktop-embedded".into(),
         app_version: env!("CARGO_PKG_VERSION").into(),
@@ -275,6 +279,7 @@ pub fn run() {
 
     let engine = DeployEngine::open(None).expect("初始化 DeployDeck 核心存储失败");
     let transfer = TransferHub::new();
+    let tunnels = TunnelManager::new();
     let desktop_token = generate_token(24);
     let settings = engine.store.get_settings();
     let desired_bind = if settings.remote_api.enabled {
@@ -286,6 +291,7 @@ pub fn run() {
     let rt_app_state = AppState {
         engine: engine.clone(),
         transfer: transfer.clone(),
+        tunnels: tunnels.clone(),
         desktop_token: desktop_token.clone(),
         mode: "desktop-embedded".into(),
         app_version: env!("CARGO_PKG_VERSION").into(),
@@ -293,6 +299,7 @@ pub fn run() {
 
     let initial_engine = engine.clone();
     let initial_transfer = transfer.clone();
+    let initial_tunnels = tunnels.clone();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -324,6 +331,7 @@ pub fn run() {
             app.manage(DesktopRuntime {
                 engine: initial_engine,
                 transfer: initial_transfer,
+                tunnels: initial_tunnels,
                 desktop_token,
                 server_info: Mutex::new(ServerBinding {
                     base_url,

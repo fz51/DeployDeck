@@ -4,10 +4,12 @@ import { check as checkTauriUpdate } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import type {
   AppSettings,
+  CommandSnippet,
   DeployPreview,
   EngineConnectionInfo,
   Environment,
   HistoryEntry,
+  LocalFsListResult,
   LocalPackagesList,
   LocalToolchainReport,
   PairingInfo,
@@ -20,6 +22,7 @@ import type {
   SftpListResult,
   TaskSummary,
   TransferStatus,
+  TunnelInfo,
   Workflow,
   Workspace,
 } from "./types";
@@ -44,7 +47,7 @@ export async function initEngineConnection(): Promise<EngineConnectionInfo> {
     base_url: fallbackBase,
     ws_url: fallbackBase.replace(/^http/, "ws"),
     token: fallbackToken,
-    app_version: "0.2.0-web",
+    app_version: "0.3.0-web",
     platform: "browser",
     bound_addr: fallbackBase,
     remote_enabled: true,
@@ -617,6 +620,110 @@ export const api = {
     req<{ ok: boolean }>(`/api/v1/servers/${encodeURIComponent(serverId)}/sftp/rename`, {
       method: "POST",
       body: JSON.stringify({ old_path, new_path }),
+    }),
+  sftpChmod: (serverId: string, path: string, mode: string | number) =>
+    req<{ ok: boolean; path: string; mode: string }>(
+      `/api/v1/servers/${encodeURIComponent(serverId)}/sftp/chmod`,
+      {
+        method: "POST",
+        body: JSON.stringify({ path, mode }),
+      }
+    ),
+  sftpTouch: (serverId: string, path: string) =>
+    req<{ ok: boolean; path: string }>(
+      `/api/v1/servers/${encodeURIComponent(serverId)}/sftp/touch`,
+      {
+        method: "POST",
+        body: JSON.stringify({ path }),
+      }
+    ),
+  sftpUploadRaw: (
+    serverId: string,
+    remotePath: string,
+    data: Blob | File | ArrayBuffer,
+    mode?: string
+  ) => {
+    const q = new URLSearchParams({ path: remotePath });
+    if (mode) q.set("mode", mode);
+    return req<{ ok: boolean; path: string; bytes: number }>(
+      `/api/v1/servers/${encodeURIComponent(serverId)}/sftp/upload-raw?${q.toString()}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: data,
+      }
+    );
+  },
+  sftpCopyFrom: (
+    targetServerId: string,
+    source_server_id: string,
+    source_path: string,
+    target_path: string
+  ) =>
+    req<{
+      ok: boolean;
+      source_server_id: string;
+      source_path: string;
+      target_path: string;
+      bytes: number;
+    }>(`/api/v1/servers/${encodeURIComponent(targetServerId)}/sftp/copy-from`, {
+      method: "POST",
+      body: JSON.stringify({ source_server_id, source_path, target_path }),
+    }),
+
+  // Local Filesystem Browser (for Local <-> Remote Dual-Pane SFTP)
+  localFsList: (path?: string) =>
+    req<LocalFsListResult>(
+      `/api/v1/local/fs/list${path ? `?path=${encodeURIComponent(path)}` : ""}`
+    ),
+
+  // Command Snippets Library
+  listSnippets: () => req<{ snippets: CommandSnippet[] }>("/api/v1/snippets"),
+  saveSnippet: (snippet: Partial<CommandSnippet>, isEdit: boolean) =>
+    isEdit && snippet.id
+      ? req<{ snippet: CommandSnippet }>(`/api/v1/snippets/${encodeURIComponent(snippet.id)}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            name: snippet.name,
+            group: snippet.group ?? "",
+            command: snippet.command,
+            description: snippet.description ?? "",
+            auto_enter: snippet.auto_enter ?? true,
+          }),
+        })
+      : req<{ snippet: CommandSnippet }>("/api/v1/snippets", {
+          method: "POST",
+          body: JSON.stringify({
+            name: snippet.name,
+            group: snippet.group ?? "",
+            command: snippet.command,
+            description: snippet.description ?? "",
+            auto_enter: snippet.auto_enter ?? true,
+          }),
+        }),
+  deleteSnippet: (id: string) =>
+    req<{ ok: boolean }>(`/api/v1/snippets/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  // SSH Local Port-Forwarding Tunnels
+  listTunnels: (serverId?: string) =>
+    req<{ tunnels: TunnelInfo[] }>(
+      `/api/v1/tunnels${serverId ? `?server_id=${encodeURIComponent(serverId)}` : ""}`
+    ),
+  startTunnel: (body: {
+    server_id: string;
+    name?: string;
+    local_host?: string;
+    local_port: number;
+    remote_host?: string;
+    remote_port: number;
+  }) =>
+    req<{ tunnel: TunnelInfo }>("/api/v1/tunnels/start", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  stopTunnel: (id: string) =>
+    req<{ ok: boolean; id: string }>(`/api/v1/tunnels/${encodeURIComponent(id)}/stop`, {
+      method: "POST",
     }),
 
   // LAN File Transfer Hub

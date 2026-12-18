@@ -1,9 +1,11 @@
 pub mod transfer;
+pub mod tunnels;
 
 use axum::{
+    body::Bytes,
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Path, Query, Request, State,
+        DefaultBodyLimit, Path, Query, Request, State,
     },
     http::{header, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
@@ -16,11 +18,12 @@ use axum::{
 };
 use deploydeck_core::{
     error::CoreError,
-    models::{AppSettings, BackupBundle, Environment, Server, Service, Workflow, Workspace},
-    monitor,
-    nativehost::{
-        self, default_version, effective_deploy_root, DeployOptions,
+    models::{
+        AppSettings, BackupBundle, CommandSnippet, Environment, Server, Service, TunnelConfig,
+        Workflow, Workspace,
     },
+    monitor,
+    nativehost::{self, default_version, effective_deploy_root, DeployOptions},
     packages,
     store::expand_home,
     tasks::{LaunchMeta, TaskEvent},
@@ -28,23 +31,26 @@ use deploydeck_core::{
     workflow::{self, WorkflowRunParams},
     DeployEngine,
 };
-use transfer::TransferHub;
 use futures_util::{SinkExt, Stream, StreamExt};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     convert::Infallible,
     net::{SocketAddr, UdpSocket},
+    path::PathBuf,
     time::Duration,
 };
 use tokio::net::TcpListener;
 use tower_http::cors::CorsLayer;
+use transfer::TransferHub;
+use tunnels::TunnelManager;
 
 #[derive(Clone)]
 pub struct AppState {
     pub engine: DeployEngine,
     pub transfer: TransferHub,
+    pub tunnels: TunnelManager,
     pub desktop_token: String,
     pub mode: String, // desktop-embedded | headless-hub
     pub app_version: String,
@@ -194,10 +200,29 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/servers/{id}/sftp/read", get(sftp_read_text))
         .route("/api/v1/servers/{id}/sftp/write", post(sftp_write_text))
         .route("/api/v1/servers/{id}/sftp/upload", post(sftp_upload_file))
+        .route(
+            "/api/v1/servers/{id}/sftp/upload-raw",
+            post(sftp_upload_raw).layer(DefaultBodyLimit::disable()),
+        )
         .route("/api/v1/servers/{id}/sftp/download", post(sftp_download_file))
         .route("/api/v1/servers/{id}/sftp/mkdir", post(sftp_mkdir))
+        .route("/api/v1/servers/{id}/sftp/touch", post(sftp_touch))
+        .route("/api/v1/servers/{id}/sftp/chmod", post(sftp_chmod))
         .route("/api/v1/servers/{id}/sftp/remove", post(sftp_remove))
         .route("/api/v1/servers/{id}/sftp/rename", post(sftp_rename))
+        .route("/api/v1/servers/{id}/sftp/copy-from", post(sftp_copy_from))
+        // 本机文件系统浏览（HexHub 本地↔远端 双栏 SFTP）
+        .route("/api/v1/local/fs/list", get(local_fs_list))
+        // HexHub 风格持久化命令片段库
+        .route("/api/v1/snippets", get(list_snippets).post(create_snippet))
+        .route(
+            "/api/v1/snippets/{id}",
+            put(update_snippet).delete(delete_snippet),
+        )
+        // SSH 本地端口转发隧道
+        .route("/api/v1/tunnels", get(list_tunnels))
+        .route("/api/v1/tunnels/start", post(start_tunnel))
+        .route("/api/v1/tunnels/{id}/stop", post(stop_tunnel))
         // 工具集：本地局域网文件互传与双向文本速传
         .route("/api/v1/transfer/status", get(transfer_status))
         .route("/api/v1/transfer/start", post(transfer_start))
@@ -330,7 +355,10 @@ async fn system_handshake(State(state): State<AppState>) -> Json<Value> {
             "remote_config",
             "rollback",
             "sse_logs",
-            "terminal_pty"
+            "terminal_pty",
+            "sftp",
+            "snippets",
+            "ssh_tunnels"
         ]
     }))
 }
@@ -617,6 +645,7 @@ async fn delete_server(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     state.engine.store.delete_server(&id)?;
+    state.tunnels.stop_by_server(&id).await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1667,6 +1696,333 @@ async fn sftp_rename(
     Ok(Json(json!({ "ok": true })))
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ChmodModeInput {
+    Num(u32),
+    Str(String),
+}
+
+impl ChmodModeInput {
+    fn parse(self) -> Result<u32, CoreError> {
+        let val = match self {
+            ChmodModeInput::Num(n) => n,
+            ChmodModeInput::Str(s) => {
+                let cleaned = s
+                    .trim()
+                    .trim_start_matches("0o")
+                    .trim_start_matches("0O");
+                if cleaned.is_empty() {
+                    return Err(CoreError::BadRequest("权限模式不能为空".into()));
+                }
+                u32::from_str_radix(cleaned, 8).map_err(|_| {
+                    CoreError::BadRequest(format!(
+                        "非法八进制权限格式: {s:?}（示例：755 或 0644）"
+                    ))
+                })?
+            }
+        };
+        if val > 0o7777 {
+            return Err(CoreError::BadRequest(format!("权限值超出范围: {val:o}")));
+        }
+        Ok(val)
+    }
+}
+
+#[derive(Deserialize)]
+struct SftpChmodReq {
+    path: String,
+    mode: ChmodModeInput,
+}
+
+async fn sftp_chmod(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SftpChmodReq>,
+) -> ApiResult<Json<Value>> {
+    let mode = body.mode.parse()?;
+    let runner = state.engine.ssh_runner(&id)?;
+    runner.sftp_chmod(&body.path, mode).await?;
+    Ok(Json(json!({
+        "ok": true,
+        "path": body.path,
+        "mode": format!("{mode:04o}")
+    })))
+}
+
+#[derive(Deserialize)]
+struct SftpTouchReq {
+    path: String,
+}
+
+async fn sftp_touch(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SftpTouchReq>,
+) -> ApiResult<Json<Value>> {
+    let runner = state.engine.ssh_runner(&id)?;
+    runner.sftp_create_file(&body.path).await?;
+    Ok(Json(json!({ "ok": true, "path": body.path })))
+}
+
+#[derive(Deserialize)]
+struct SftpUploadRawQuery {
+    path: String,
+    mode: Option<String>,
+}
+
+async fn sftp_upload_raw(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<SftpUploadRawQuery>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    if q.path.trim().is_empty() {
+        return Err(CoreError::BadRequest("缺少目标远端路径 query 参数 path".into()).into());
+    }
+    let parsed_mode = match q.mode.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(m) => Some(ChmodModeInput::Str(m.to_string()).parse()?),
+        None => None,
+    };
+    let runner = state.engine.ssh_runner(&id)?;
+    let bytes = runner.sftp_write_bytes(&q.path, &body).await?;
+    if let Some(m) = parsed_mode {
+        let _ = runner.sftp_chmod(&q.path, m).await;
+    }
+    Ok(Json(json!({
+        "ok": true,
+        "path": q.path,
+        "bytes": bytes
+    })))
+}
+
+#[derive(Deserialize)]
+struct SftpCopyFromReq {
+    source_server_id: String,
+    source_path: String,
+    target_path: String,
+}
+
+async fn sftp_copy_from(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SftpCopyFromReq>,
+) -> ApiResult<Json<Value>> {
+    if body.source_server_id.trim().is_empty()
+        || body.source_path.trim().is_empty()
+        || body.target_path.trim().is_empty()
+    {
+        return Err(CoreError::BadRequest(
+            "source_server_id、source_path 与 target_path 均不能为空".into(),
+        )
+        .into());
+    }
+    let src_runner = state.engine.ssh_runner(&body.source_server_id)?;
+    let dst_runner = state.engine.ssh_runner(&id)?;
+
+    let tmp_path = std::env::temp_dir().join(format!(
+        "deploydeck_xserver_{}.tmp",
+        uuid::Uuid::new_v4().simple()
+    ));
+
+    let download_res = src_runner
+        .sftp_download_file(&body.source_path, &tmp_path)
+        .await;
+    let bytes = match download_res {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(e.into());
+        }
+    };
+
+    let upload_res = dst_runner
+        .upload_file(&tmp_path, &body.target_path, 0o644, None, None)
+        .await;
+    let _ = tokio::fs::remove_file(&tmp_path).await;
+    upload_res?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "source_server_id": body.source_server_id,
+        "source_path": body.source_path,
+        "target_path": body.target_path,
+        "bytes": bytes
+    })))
+}
+
+// ---------- Local Filesystem Browser (Dual-Pane SFTP) ----------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalFileEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub size: u64,
+    pub modified_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalFsListResult {
+    pub cwd: String,
+    pub parent: Option<String>,
+    pub entries: Vec<LocalFileEntry>,
+}
+
+pub fn list_local_dir(raw_path: &str) -> Result<LocalFsListResult, CoreError> {
+    let trimmed = raw_path.trim();
+    let target = if trimmed.is_empty() || trimmed == "~" {
+        dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
+    } else {
+        expand_home(trimmed)
+    };
+
+    if !target.exists() {
+        return Err(CoreError::NotFound(format!(
+            "本地目录不存在: {}",
+            target.display()
+        )));
+    }
+    if !target.is_dir() {
+        return Err(CoreError::BadRequest(format!(
+            "目标路径不是目录: {}",
+            target.display()
+        )));
+    }
+
+    let cwd_path = std::fs::canonicalize(&target).unwrap_or(target);
+    let parent = cwd_path.parent().map(|p| p.to_string_lossy().to_string());
+
+    let rd = std::fs::read_dir(&cwd_path)
+        .map_err(|e| CoreError::BadRequest(format!("读取本地目录失败 ({}): {e}", cwd_path.display())))?;
+
+    let mut entries = Vec::new();
+    for item in rd.flatten() {
+        let entry_path = item.path();
+        let name = item.file_name().to_string_lossy().to_string();
+        let sym_meta = std::fs::symlink_metadata(&entry_path).ok();
+        let meta = std::fs::metadata(&entry_path).ok();
+        let is_symlink = sym_meta
+            .as_ref()
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        let eff_meta = meta.as_ref().or(sym_meta.as_ref());
+        let is_dir = eff_meta.map(|m| m.is_dir()).unwrap_or(false);
+        let size = if is_dir {
+            0
+        } else {
+            eff_meta.map(|m| m.len()).unwrap_or(0)
+        };
+        let modified_at = eff_meta
+            .and_then(|m| m.modified().ok())
+            .map(|st| {
+                let dt: chrono::DateTime<chrono::Local> = st.into();
+                dt.format("%Y-%m-%d %H:%M").to_string()
+            })
+            .unwrap_or_default();
+
+        entries.push(LocalFileEntry {
+            name,
+            path: entry_path.to_string_lossy().to_string(),
+            is_dir,
+            is_symlink,
+            size,
+            modified_at,
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+
+    Ok(LocalFsListResult {
+        cwd: cwd_path.to_string_lossy().to_string(),
+        parent,
+        entries,
+    })
+}
+
+#[derive(Deserialize)]
+struct LocalFsQuery {
+    #[serde(default)]
+    path: String,
+}
+
+async fn local_fs_list(Query(q): Query<LocalFsQuery>) -> ApiResult<Json<LocalFsListResult>> {
+    let path = q.path;
+    let res = tokio::task::spawn_blocking(move || list_local_dir(&path))
+        .await
+        .map_err(|e| CoreError::Internal(format!("读取本地目录线程异常: {e}")))??;
+    Ok(Json(res))
+}
+
+// ---------- Persistent Command Snippets ----------
+
+async fn list_snippets(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({ "snippets": state.engine.store.list_snippets() }))
+}
+
+async fn create_snippet(
+    State(state): State<AppState>,
+    Json(snippet): Json<CommandSnippet>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let saved = state.engine.store.save_snippet(snippet)?;
+    Ok((StatusCode::CREATED, Json(json!({ "snippet": saved }))))
+}
+
+async fn update_snippet(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(mut snippet): Json<CommandSnippet>,
+) -> ApiResult<Json<Value>> {
+    snippet.id = id;
+    let saved = state.engine.store.save_snippet(snippet)?;
+    Ok(Json(json!({ "snippet": saved })))
+}
+
+async fn delete_snippet(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    state.engine.store.delete_snippet(&id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- SSH Local Port-Forwarding Tunnels ----------
+
+#[derive(Deserialize)]
+struct TunnelQuery {
+    server_id: Option<String>,
+}
+
+async fn list_tunnels(
+    State(state): State<AppState>,
+    Query(q): Query<TunnelQuery>,
+) -> Json<Value> {
+    Json(json!({
+        "tunnels": state.tunnels.list(q.server_id.as_deref())
+    }))
+}
+
+async fn start_tunnel(
+    State(state): State<AppState>,
+    Json(cfg): Json<TunnelConfig>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let info = state.tunnels.start(state.engine.clone(), cfg).await?;
+    Ok((StatusCode::CREATED, Json(json!({ "tunnel": info }))))
+}
+
+async fn stop_tunnel(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    state.tunnels.stop(&id).await?;
+    Ok(Json(json!({ "ok": true, "id": id })))
+}
+
 // ---------- Toolkit: Local LAN File Transfer ----------
 
 async fn transfer_status(State(state): State<AppState>) -> Json<Value> {
@@ -1752,4 +2108,98 @@ async fn transfer_remove_clip(
 ) -> Json<Value> {
     let st = state.transfer.remove_clip(&id);
     Json(serde_json::to_value(st).unwrap_or_else(|_| json!({})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn local_fs_list_sorts_dirs_first_and_handles_errors() {
+        let dir = tempdir().unwrap();
+        fs::create_dir(dir.path().join("beta_dir")).unwrap();
+        fs::create_dir(dir.path().join("Alpha_dir")).unwrap();
+        fs::write(dir.path().join("z_file.txt"), b"hello").unwrap();
+        fs::write(dir.path().join("a_file.txt"), b"world!").unwrap();
+
+        let res = list_local_dir(dir.path().to_str().unwrap()).unwrap();
+        assert_eq!(res.entries.len(), 4);
+        assert!(res.entries[0].is_dir);
+        assert_eq!(res.entries[0].name, "Alpha_dir");
+        assert!(res.entries[1].is_dir);
+        assert_eq!(res.entries[1].name, "beta_dir");
+        assert!(!res.entries[2].is_dir);
+        assert_eq!(res.entries[2].name, "a_file.txt");
+        assert_eq!(res.entries[2].size, 6);
+        assert_eq!(res.entries[3].name, "z_file.txt");
+        assert_eq!(res.entries[3].size, 5);
+        assert!(res.parent.is_some());
+
+        // 文件路径作为目录列出应返回 BadRequest
+        let file_err = list_local_dir(dir.path().join("a_file.txt").to_str().unwrap());
+        assert!(matches!(file_err, Err(CoreError::BadRequest(_))));
+
+        // 不存在目录应返回 NotFound
+        let missing_err = list_local_dir(dir.path().join("no-such-dir").to_str().unwrap());
+        assert!(matches!(missing_err, Err(CoreError::NotFound(_))));
+
+        // 空路径默认回退到用户主目录
+        let home_res = list_local_dir("").unwrap();
+        assert!(!home_res.cwd.is_empty());
+    }
+
+    #[test]
+    fn chmod_mode_parsing_accepts_octal_strings_and_numbers() {
+        assert_eq!(ChmodModeInput::Str("755".into()).parse().unwrap(), 0o755);
+        assert_eq!(ChmodModeInput::Str("0644".into()).parse().unwrap(), 0o644);
+        assert_eq!(ChmodModeInput::Str("0o600".into()).parse().unwrap(), 0o600);
+        assert_eq!(ChmodModeInput::Num(0o755).parse().unwrap(), 0o755);
+        assert!(ChmodModeInput::Str("999".into()).parse().is_err());
+        assert!(ChmodModeInput::Num(0o10000).parse().is_err());
+    }
+
+    #[tokio::test]
+    async fn tunnel_manager_validates_inputs_and_stops_cleanly() {
+        let dir = tempdir().unwrap();
+        let engine = DeployEngine::open(Some(dir.path().to_path_buf())).unwrap();
+        let mgr = TunnelManager::new();
+        assert!(mgr.list(None).is_empty());
+
+        let stop_err = mgr.stop("tun-missing").await;
+        assert!(matches!(stop_err, Err(CoreError::NotFound(_))));
+
+        let zero_port_err = mgr
+            .start(
+                engine.clone(),
+                TunnelConfig {
+                    id: String::new(),
+                    server_id: "srv-x".into(),
+                    name: "bad".into(),
+                    local_host: "127.0.0.1".into(),
+                    local_port: 0,
+                    remote_host: "127.0.0.1".into(),
+                    remote_port: 0,
+                },
+            )
+            .await;
+        assert!(matches!(zero_port_err, Err(CoreError::BadRequest(_))));
+
+        let missing_srv_err = mgr
+            .start(
+                engine,
+                TunnelConfig {
+                    id: String::new(),
+                    server_id: "srv-missing".into(),
+                    name: "db".into(),
+                    local_host: "127.0.0.1".into(),
+                    local_port: 0,
+                    remote_host: "127.0.0.1".into(),
+                    remote_port: 5432,
+                },
+            )
+            .await;
+        assert!(matches!(missing_srv_err, Err(CoreError::NotFound(_))));
+    }
 }

@@ -88,6 +88,12 @@ pub struct Server {
     #[serde(default = "default_run_user")]
     pub run_user: String,
     #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
     pub notes: String,
@@ -304,6 +310,10 @@ pub struct StateSnapshot {
     pub servers: Vec<Server>,
     #[serde(default)]
     pub workflows: Vec<Workflow>,
+    #[serde(default)]
+    pub snippets: Vec<CommandSnippet>,
+    #[serde(default)]
+    pub snippets_seeded: bool,
 }
 
 impl Default for StateSnapshot {
@@ -315,8 +325,46 @@ impl Default for StateSnapshot {
             services: vec![],
             servers: vec![],
             workflows: vec![],
+            snippets: vec![],
+            snippets_seeded: false,
         }
     }
+}
+
+/// 持久化运维命令片段（HexHub 风格命令库）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandSnippet {
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub group: String,
+    pub command: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_true")]
+    pub auto_enter: bool,
+    #[serde(default = "Utc::now")]
+    pub created_at: DateTime<Utc>,
+    #[serde(default = "Utc::now")]
+    pub updated_at: DateTime<Utc>,
+}
+
+/// SSH 本地端口转发隧道配置（Local Port Forwarding）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TunnelConfig {
+    #[serde(default)]
+    pub id: String,
+    pub server_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_bind_host")]
+    pub local_host: String,
+    #[serde(default)]
+    pub local_port: u16,
+    #[serde(default = "default_bind_host")]
+    pub remote_host: String,
+    pub remote_port: u16,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -412,6 +460,14 @@ pub struct ServerMetrics {
     pub disk_avail_gb: f64,
     pub disk_percent: f64,
     pub listening_ports: u32,
+    #[serde(default)]
+    pub os_name: String,
+    #[serde(default)]
+    pub ip_addr: String,
+    #[serde(default)]
+    pub net_rx_kbps: f64,
+    #[serde(default)]
+    pub net_tx_kbps: f64,
     pub collected_at: DateTime<Utc>,
 }
 

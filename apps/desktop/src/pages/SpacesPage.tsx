@@ -96,7 +96,7 @@ const SPACE_TEMPLATES: SpaceTemplateCard[] = [
     id: "blank",
     title: "空白自定义空间",
     tag: "通用自由编排",
-    accent: "from-sky-500/20 to-cyan-500/10 border-sky-500/30 text-sky-400",
+    accent: "border-[var(--accent-border)] bg-[var(--accent-soft)] text-accent",
     defaultName: "我的发布空间",
     defaultRepo: "",
     summary: "从零自由组合任意本地构建、打包、SFTP 推送、远端命令与探活步骤，不绑定任何框架。",
@@ -107,7 +107,7 @@ const SPACE_TEMPLATES: SpaceTemplateCard[] = [
     id: "frontend-static",
     title: "前端静态站点案例",
     tag: "Vite / React / Vue",
-    accent: "from-emerald-500/20 to-teal-500/10 border-emerald-500/30 text-emerald-400",
+    accent: "border-[var(--status-ok-border)] bg-[var(--status-ok-soft)] text-[var(--status-ok-text)]",
     defaultName: "Web 前端站点",
     defaultRepo: "",
     summary: "本地编译前端 → 归档打包 → SFTP 上传 → 远端原子切软链并重载 Nginx → 访问探活。",
@@ -118,7 +118,7 @@ const SPACE_TEMPLATES: SpaceTemplateCard[] = [
     id: "java-spring",
     title: "Java / Spring Boot 案例",
     tag: "Maven / Gradle JAR",
-    accent: "from-amber-500/20 to-orange-500/10 border-amber-500/30 text-amber-400",
+    accent: "border-[var(--status-warn-border)] bg-[var(--status-warn-soft)] text-[var(--status-warn-text)]",
     defaultName: "Java 后端服务",
     defaultRepo: "",
     summary: "Maven 编译 JAR → SFTP 推送版本包 → 切换 current.jar 并重启 systemd → Actuator 探活。",
@@ -129,7 +129,7 @@ const SPACE_TEMPLATES: SpaceTemplateCard[] = [
     id: "docker-compose",
     title: "Docker Compose 案例",
     tag: "容器滚动更新",
-    accent: "from-indigo-500/20 to-violet-500/10 border-indigo-500/30 text-indigo-400",
+    accent: "border-[var(--status-info-border)] bg-[var(--status-info-soft)] text-[var(--status-info-text)]",
     defaultName: "容器编排服务",
     defaultRepo: "",
     summary: "上传 docker-compose.yml → 远端拉取新镜像并平滑重建容器 → 自动清理旧镜像并探活。",
@@ -140,7 +140,7 @@ const SPACE_TEMPLATES: SpaceTemplateCard[] = [
     id: "prokeeper",
     title: "ProKeeper Platform 实战案例",
     tag: "多服务参考案例",
-    accent: "from-fuchsia-500/20 to-pink-500/10 border-fuchsia-500/30 text-fuchsia-400",
+    accent: "border-fuchsia-500/35 bg-fuchsia-500/10 text-fuchsia-400",
     defaultName: "ProKeeper Platform",
     defaultRepo: "/Users/fangzhi/Dev/prokeeper/prokeeper-platform",
     summary: "内置完整多模块参考案例：含 12 个前后端微应用/微服务清单、测试/生产环境与步骤流程。",
@@ -163,7 +163,7 @@ const STEP_CATALOG: StepMeta[] = [
     value: "local_shell",
     label: "本地 Shell 命令 / 构建",
     shortLabel: "本地命令",
-    badgeClass: "border-sky-500/40 bg-sky-500/15 text-sky-300",
+    badgeClass: "border-[var(--accent-border)] bg-[var(--accent-soft)] text-accent",
     icon: Terminal,
     hint: "在本机执行任意编译、测试、打包或脚本命令（自动注入登录 Shell PATH）",
   },
@@ -171,7 +171,7 @@ const STEP_CATALOG: StepMeta[] = [
     value: "archive_package",
     label: "归档打包 (.tar.gz + SHA256)",
     shortLabel: "打包归档",
-    badgeClass: "border-amber-500/40 bg-amber-500/15 text-amber-300",
+    badgeClass: "border-[var(--status-warn-border)] bg-[var(--status-warn-soft)] text-[var(--status-warn-text)]",
     icon: Package,
     hint: "将本地目录或产物文件压缩为标准 .tar.gz 包，下游可通过 {{steps.<id>.archive_path}} 引用",
   },
@@ -179,7 +179,7 @@ const STEP_CATALOG: StepMeta[] = [
     value: "sftp_upload",
     label: "SFTP 上传文件到服务器",
     shortLabel: "SFTP 上传",
-    badgeClass: "border-emerald-500/40 bg-emerald-500/15 text-emerald-300",
+    badgeClass: "border-[var(--status-ok-border)] bg-[var(--status-ok-soft)] text-[var(--status-ok-text)]",
     icon: Upload,
     hint: "通过加密 SFTP 通道将本地文件/压缩包上传至当前环境目标主机",
   },
@@ -187,7 +187,7 @@ const STEP_CATALOG: StepMeta[] = [
     value: "ssh_exec",
     label: "远端 SSH 执行脚本",
     shortLabel: "远端脚本",
-    badgeClass: "border-violet-500/40 bg-violet-500/15 text-violet-300",
+    badgeClass: "border-violet-500/35 bg-violet-500/12 text-violet-400",
     icon: Code2,
     hint: "在目标主机上执行解压、切软链、重启服务、Docker Compose 或数据库迁移脚本",
   },
@@ -195,7 +195,7 @@ const STEP_CATALOG: StepMeta[] = [
     value: "http_health_check",
     label: "HTTP 接口健康探活",
     shortLabel: "HTTP 探活",
-    badgeClass: "border-teal-500/40 bg-teal-500/15 text-teal-300",
+    badgeClass: "border-teal-500/35 bg-teal-500/12 text-teal-400",
     icon: HeartPulse,
     hint: "带重试间隔地校验服务 HTTP 状态码，确认发布真正就绪",
   },
@@ -203,7 +203,7 @@ const STEP_CATALOG: StepMeta[] = [
     value: "sleep",
     label: "等待延迟 (Sleep)",
     shortLabel: "等待延迟",
-    badgeClass: "border-slate-500/40 bg-slate-500/15 text-slate-300",
+    badgeClass: "border-strong bg-[var(--bg-elevated)] text-secondary",
     icon: Clock,
     hint: "在步骤之间暂停指定秒数，给进程预热或网关收敛留出缓冲",
   },
@@ -211,15 +211,15 @@ const STEP_CATALOG: StepMeta[] = [
     value: "native_host_deploy",
     label: "宿主机多服务发布引擎",
     shortLabel: "多服务发布",
-    badgeClass: "border-fuchsia-500/40 bg-fuchsia-500/15 text-fuchsia-300",
+    badgeClass: "border-fuchsia-500/35 bg-fuchsia-500/12 text-fuchsia-400",
     icon: Rocket,
     hint: "调用空间内定义的「服务清单」，批量构建、原子发布与刷新 Nginx（适合多模块项目）",
   },
 ];
 
 const ENV_COLOR_PRESETS = [
-  { label: "开发", code: "dev", type: "dev", color: "#38bdf8" },
-  { label: "测试", code: "test", type: "test", color: "#10b981" },
+  { label: "开发", code: "dev", type: "dev", color: "#4f6ef7" },
+  { label: "测试", code: "test", type: "test", color: "#22c55e" },
   { label: "预发", code: "staging", type: "staging", color: "#f59e0b" },
   { label: "生产", code: "prod", type: "prod", color: "#ef4444" },
   { label: "客户现场", code: "site", type: "site", color: "#a855f7" },
@@ -231,7 +231,7 @@ function getStepMeta(stepType: string): StepMeta {
       value: stepType,
       label: stepType,
       shortLabel: stepType,
-      badgeClass: "border-slate-600 bg-slate-800 text-slate-300",
+      badgeClass: "border-strong bg-[var(--bg-elevated)] text-secondary",
       icon: Settings2,
       hint: "",
     }
@@ -867,28 +867,26 @@ export const SpacesPage: React.FC<Props> = ({
     return (
       <div className="flex h-full flex-col overflow-hidden">
         {/* Top bar */}
-        <header className="surface-panel flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4">
+        <header className="surface-panel flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3.5">
           <div>
             <div className="flex items-center gap-2">
-              <Layers className="h-5 w-5 text-sky-400" />
-              <h1 className="text-base font-bold tracking-tight">发布空间</h1>
-              <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-400">
-                {workspaces.length} 个空间
-              </span>
+              <Layers className="h-4 w-4 text-accent" />
+              <h1 className="text-[15px] font-semibold tracking-tight text-primary">发布空间</h1>
+              <span className="hex-badge hex-badge-accent">{workspaces.length} 个空间</span>
             </div>
-            <p className="mt-0.5 text-xs text-muted">
+            <p className="mt-0.5 text-[11px] text-muted">
               选择一个空间进入发布中心并切换目标环境发布；不绑定特定框架，所有步骤均可自由编排。
             </p>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted" />
               <input
                 value={spaceQuery}
                 onChange={(e) => setSpaceQuery(e.target.value)}
                 placeholder="搜索空间名称或代码目录..."
-                className="w-56 rounded-lg border border-slate-700/70 bg-slate-900/60 py-1.5 pl-8 pr-3 text-xs outline-none focus:border-sky-500"
+                className="hex-input w-56 pl-8"
               />
             </div>
             <button
@@ -897,7 +895,7 @@ export const SpacesPage: React.FC<Props> = ({
                 setWsIsEdit(false);
                 setWsModal(true);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-sky-500 shadow-xs cursor-pointer"
+              className="hex-btn-primary px-3 py-1.5"
             >
               <Plus className="h-3.5 w-3.5" />
               新建自定义空间
@@ -905,21 +903,21 @@ export const SpacesPage: React.FC<Props> = ({
           </div>
         </header>
 
-        <div className="flex-1 overflow-auto p-6 space-y-7">
+        <div className="flex-1 overflow-auto p-5 space-y-6">
           {/* Existing Workspaces */}
           <section className="space-y-3">
             <div className="flex items-center justify-between">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-muted">
+              <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted">
                 我的发布空间 · 点击卡片进入发布中心
               </h2>
             </div>
 
             {filteredSpaces.length === 0 ? (
-              <div className="surface-card rounded-2xl border border-dashed p-10 text-center space-y-3">
-                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-sky-500/10 text-sky-400">
-                  <Rocket className="h-6 w-6" />
+              <div className="surface-card rounded-lg border border-dashed border-strong p-9 text-center space-y-2.5">
+                <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] text-accent">
+                  <Rocket className="h-5 w-5" />
                 </div>
-                <div className="text-sm font-semibold">
+                <div className="text-[13px] font-semibold text-primary">
                   {workspaces.length === 0 ? "还没有发布空间" : "没有匹配的空间"}
                 </div>
                 <div className="mx-auto max-w-md text-xs text-muted">
@@ -927,7 +925,7 @@ export const SpacesPage: React.FC<Props> = ({
                 </div>
               </div>
             ) : (
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
                 {filteredSpaces.map((ws) => {
                   const isProkeeper = ws.preset === "prokeeper-platform";
                   return (
@@ -937,29 +935,31 @@ export const SpacesPage: React.FC<Props> = ({
                         onEnterWorkspace(ws.id);
                         setInnerTab("pipelines");
                       }}
-                      className="surface-card group relative flex flex-col justify-between rounded-2xl border p-4 transition hover:border-sky-500/60 hover:shadow-lg cursor-pointer"
+                      className="surface-card group relative flex flex-col justify-between rounded-lg border p-4 transition-colors hover:border-[var(--accent-border)] cursor-pointer"
                     >
                       <div className="space-y-3">
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex items-center gap-2.5 min-w-0">
                             <div
-                              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${
+                              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${
                                 isProkeeper
-                                  ? "border-fuchsia-500/30 bg-fuchsia-500/15 text-fuchsia-400"
-                                  : "border-sky-500/30 bg-sky-500/15 text-sky-400"
+                                  ? "border-fuchsia-500/35 bg-fuchsia-500/10 text-fuchsia-400"
+                                  : "border-[var(--accent-border)] bg-[var(--accent-soft)] text-accent"
                               }`}
                             >
                               {isProkeeper ? (
-                                <Boxes className="h-4.5 w-4.5" />
+                                <Boxes className="h-4 w-4" />
                               ) : (
-                                <Rocket className="h-4.5 w-4.5" />
+                                <Rocket className="h-4 w-4" />
                               )}
                             </div>
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5">
-                                <span className="truncate text-sm font-semibold">{ws.name}</span>
+                                <span className="truncate text-[13px] font-semibold text-primary">
+                                  {ws.name}
+                                </span>
                                 {isProkeeper && (
-                                  <span className="shrink-0 rounded bg-fuchsia-500/15 px-1.5 py-0.5 text-[10px] text-fuchsia-300">
+                                  <span className="shrink-0 rounded border border-fuchsia-500/30 bg-fuchsia-500/12 px-1.5 py-0.5 text-[10px] font-medium text-fuchsia-400">
                                     案例模板
                                   </span>
                                 )}
@@ -970,7 +970,7 @@ export const SpacesPage: React.FC<Props> = ({
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-1 opacity-70 group-hover:opacity-100">
+                          <div className="flex items-center gap-0.5 opacity-65 group-hover:opacity-100 transition-opacity">
                             <button
                               title="编辑空间"
                               onClick={(e) => {
@@ -979,7 +979,7 @@ export const SpacesPage: React.FC<Props> = ({
                                 setWsIsEdit(true);
                                 setWsModal(true);
                               }}
-                              className="rounded-md p-1.5 hover:bg-slate-700/50 cursor-pointer"
+                              className="hex-btn-icon p-1.5"
                             >
                               <Edit3 className="h-3.5 w-3.5" />
                             </button>
@@ -989,27 +989,27 @@ export const SpacesPage: React.FC<Props> = ({
                                 e.stopPropagation();
                                 handleDeleteWorkspace(ws);
                               }}
-                              className="rounded-md p-1.5 text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+                              className="rounded-md p-1.5 text-[var(--status-err-text)] hover:bg-[var(--status-err-soft)] cursor-pointer"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
                           </div>
                         </div>
 
-                        <p className="line-clamp-2 text-xs text-muted leading-relaxed">
+                        <p className="line-clamp-2 text-xs text-secondary leading-relaxed">
                           {ws.description || "自定义通用步骤发布空间"}
                         </p>
 
-                        <div className="rounded-lg bg-slate-900/40 px-2.5 py-1.5 font-mono text-[11px] text-muted truncate">
+                        <div className="surface-elevated rounded-md border px-2.5 py-1.5 font-mono text-[11px] text-muted truncate">
                           目录：{ws.repo_root || "未指定（可在具体步骤中分别配置）"}
                         </div>
                       </div>
 
-                      <div className="mt-4 flex items-center justify-between border-t border-slate-800/70 pt-3 text-xs">
+                      <div className="mt-3.5 flex items-center justify-between border-t border-subtle pt-2.5 text-xs">
                         <span className="text-[11px] text-muted">
                           更新于 {new Date(ws.updated_at).toLocaleDateString()}
                         </span>
-                        <span className="inline-flex items-center gap-1 font-medium text-sky-400 group-hover:translate-x-0.5 transition">
+                        <span className="inline-flex items-center gap-1 font-medium text-accent group-hover:translate-x-0.5 transition-transform">
                           进入发布中心
                           <ArrowRight className="h-3.5 w-3.5" />
                         </span>
@@ -1024,7 +1024,7 @@ export const SpacesPage: React.FC<Props> = ({
           {/* Generic + Case Templates */}
           <section className="space-y-3">
             <div>
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-muted">
+              <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted">
                 从场景案例模板创建（可二次自由修改任意步骤）
               </h2>
               <p className="mt-0.5 text-[11px] text-muted">
@@ -1032,27 +1032,27 @@ export const SpacesPage: React.FC<Props> = ({
               </p>
             </div>
 
-            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-5">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-5">
               {SPACE_TEMPLATES.map((tpl) => {
                 const Icon = tpl.icon;
                 return (
                   <button
                     key={tpl.id}
                     onClick={() => openCreateFromTemplate(tpl)}
-                    className="surface-card group flex flex-col justify-between rounded-2xl border p-4 text-left transition hover:border-sky-500/60 hover:-translate-y-0.5 cursor-pointer"
+                    className="surface-card group flex flex-col justify-between rounded-lg border p-3.5 text-left transition-colors hover:border-[var(--accent-border)] cursor-pointer"
                   >
                     <div className="space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <div
-                          className={`flex h-8 w-8 items-center justify-center rounded-lg border bg-gradient-to-br ${tpl.accent}`}
+                          className={`flex h-8 w-8 items-center justify-center rounded-md border ${tpl.accent}`}
                         >
                           <Icon className="h-4 w-4" />
                         </div>
-                        <span className="rounded-full border border-slate-700/70 px-2 py-0.5 text-[10px] text-muted">
-                          {tpl.tag}
-                        </span>
+                        <span className="hex-badge">{tpl.tag}</span>
                       </div>
-                      <div className="text-xs font-semibold leading-snug">{tpl.title}</div>
+                      <div className="text-xs font-semibold leading-snug text-primary">
+                        {tpl.title}
+                      </div>
                       <p className="text-[11px] text-muted leading-relaxed line-clamp-3">
                         {tpl.summary}
                       </p>
@@ -1061,15 +1061,12 @@ export const SpacesPage: React.FC<Props> = ({
                     <div className="mt-3 space-y-2">
                       <div className="flex flex-wrap gap-1">
                         {tpl.stepsPreview.map((s) => (
-                          <span
-                            key={s}
-                            className="rounded bg-slate-800/70 px-1.5 py-0.5 text-[10px] text-slate-300"
-                          >
+                          <span key={s} className="hex-badge">
                             {s}
                           </span>
                         ))}
                       </div>
-                      <div className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-400 group-hover:underline">
+                      <div className="inline-flex items-center gap-1 text-[11px] font-medium text-accent group-hover:underline">
                         <Plus className="h-3 w-3" /> 使用此模板创建
                       </div>
                     </div>
@@ -1083,21 +1080,23 @@ export const SpacesPage: React.FC<Props> = ({
         {/* Template Creation Modal */}
         {templateModal && (
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+            className="hex-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
             onClick={() => setTemplateModal(null)}
           >
             <div
-              className="surface-card w-full max-w-lg rounded-2xl border p-5 space-y-4 shadow-2xl"
+              className="surface-popover w-full max-w-lg rounded-xl border p-5 space-y-4"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between">
                 <div>
-                  <h3 className="text-sm font-semibold">从模板创建：{templateModal.title}</h3>
+                  <h3 className="text-sm font-semibold text-primary">
+                    从模板创建：{templateModal.title}
+                  </h3>
                   <p className="mt-0.5 text-[11px] text-muted">{templateModal.summary}</p>
                 </div>
                 <button
                   onClick={() => setTemplateModal(null)}
-                  className="rounded-lg p-1 text-muted hover:bg-slate-800 cursor-pointer"
+                  className="hex-btn-icon p-1"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -1105,16 +1104,16 @@ export const SpacesPage: React.FC<Props> = ({
 
               <div className="space-y-3 text-xs">
                 <div>
-                  <label className="mb-1 block text-muted">空间名称 *</label>
+                  <label className="mb-1 block text-[11px] text-muted">空间名称 *</label>
                   <input
                     value={tplName}
                     onChange={(e) => setTplName(e.target.value)}
                     placeholder="例如：官网前端 / 订单微服务 / 现场交付"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 outline-none focus:border-sky-500"
+                    className="hex-input w-full py-1.5"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-muted">
+                  <label className="mb-1 block text-[11px] text-muted">
                     本地项目代码目录（可选，供 {"{{workspace.repo_root}}"} 引用）
                   </label>
                   <div className="flex gap-2">
@@ -1122,14 +1121,14 @@ export const SpacesPage: React.FC<Props> = ({
                       value={tplRepo}
                       onChange={(e) => setTplRepo(e.target.value)}
                       placeholder="/Users/.../my-project"
-                      className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono outline-none focus:border-sky-500"
+                      className="hex-input flex-1 py-1.5 font-mono"
                     />
                     <button
                       onClick={async () => {
                         const dir = await pickDirectory("选择项目代码根目录");
                         if (dir) setTplRepo(dir);
                       }}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-2 hover:bg-slate-800 cursor-pointer"
+                      className="hex-btn-ghost"
                     >
                       <FolderOpen className="h-3.5 w-3.5" /> 浏览
                     </button>
@@ -1137,17 +1136,17 @@ export const SpacesPage: React.FC<Props> = ({
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex justify-end gap-2 pt-1">
                 <button
                   onClick={() => setTemplateModal(null)}
-                  className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs hover:bg-slate-800 cursor-pointer"
+                  className="hex-btn-ghost px-3.5"
                 >
                   取消
                 </button>
                 <button
                   disabled={creatingTpl}
                   onClick={handleConfirmTemplateCreate}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50 cursor-pointer"
+                  className="hex-btn-primary px-4"
                 >
                   <Rocket className="h-3.5 w-3.5" />
                   {creatingTpl ? "创建中..." : "创建并进入发布中心"}
@@ -1160,75 +1159,66 @@ export const SpacesPage: React.FC<Props> = ({
         {/* Blank/Edit Workspace Modal */}
         {wsModal && (
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+            className="hex-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
             onClick={() => setWsModal(false)}
           >
             <div
-              className="surface-card w-full max-w-lg rounded-2xl border p-5 space-y-4 shadow-2xl"
+              className="surface-popover w-full max-w-lg rounded-xl border p-5 space-y-4"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold">
+                <h3 className="text-sm font-semibold text-primary">
                   {wsIsEdit ? "编辑发布空间" : "新建自定义发布空间"}
                 </h3>
-                <button
-                  onClick={() => setWsModal(false)}
-                  className="rounded-lg p-1 text-muted hover:bg-slate-800 cursor-pointer"
-                >
+                <button onClick={() => setWsModal(false)} className="hex-btn-icon p-1">
                   <X className="h-4 w-4" />
                 </button>
               </div>
               <div className="space-y-3 text-xs">
                 <div>
-                  <label className="mb-1 block text-muted">空间名称 *</label>
+                  <label className="mb-1 block text-[11px] text-muted">空间名称 *</label>
                   <input
                     value={wsEdit.name || ""}
                     onChange={(e) => setWsEdit({ ...wsEdit, name: e.target.value })}
                     placeholder="例如：电商后台 / IoT 网关 / 私有化交付"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 outline-none focus:border-sky-500"
+                    className="hex-input w-full py-1.5"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-muted">本地代码根目录（可选）</label>
+                  <label className="mb-1 block text-[11px] text-muted">本地代码根目录（可选）</label>
                   <div className="flex gap-2">
                     <input
                       value={wsEdit.repo_root || ""}
                       onChange={(e) => setWsEdit({ ...wsEdit, repo_root: e.target.value })}
                       placeholder="/path/to/repo"
-                      className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono outline-none focus:border-sky-500"
+                      className="hex-input flex-1 py-1.5 font-mono"
                     />
                     <button
                       onClick={async () => {
                         const dir = await pickDirectory("选择代码目录");
                         if (dir) setWsEdit((prev) => ({ ...prev, repo_root: dir }));
                       }}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-2 hover:bg-slate-800 cursor-pointer"
+                      className="hex-btn-ghost"
                     >
                       <FolderOpen className="h-3.5 w-3.5" /> 浏览
                     </button>
                   </div>
                 </div>
                 <div>
-                  <label className="mb-1 block text-muted">描述说明</label>
+                  <label className="mb-1 block text-[11px] text-muted">描述说明</label>
                   <textarea
                     rows={2}
                     value={wsEdit.description || ""}
                     onChange={(e) => setWsEdit({ ...wsEdit, description: e.target.value })}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 outline-none focus:border-sky-500"
+                    className="hex-input w-full py-1.5"
                   />
                 </div>
               </div>
               <div className="flex justify-end gap-2">
-                <button
-                  onClick={() => setWsModal(false)}
-                  className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs hover:bg-slate-800 cursor-pointer"
-                >
+                <button onClick={() => setWsModal(false)} className="hex-btn-ghost px-3.5">
                   取消
                 </button>
-                <button
-                  onClick={saveWorkspace}
-                  className="rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-sky-500 cursor-pointer"
-                >
+                <button onClick={saveWorkspace} className="hex-btn-primary px-4">
                   保存
                 </button>
               </div>
@@ -1245,14 +1235,11 @@ export const SpacesPage: React.FC<Props> = ({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Top Context Header */}
-      <header className="surface-panel shrink-0 border-b px-5 py-3 space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <header className="surface-panel shrink-0 border-b px-5 py-2.5 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           {/* Left: Back + Workspace Switcher + Environment Switcher */}
-          <div className="flex flex-wrap items-center gap-2.5 text-xs">
-            <button
-              onClick={onExitWorkspace}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 px-2.5 py-1.5 text-xs text-muted hover:bg-slate-800 hover:text-slate-100 cursor-pointer"
-            >
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button onClick={onExitWorkspace} className="hex-btn-ghost px-2.5 py-1">
               <ArrowLeft className="h-3.5 w-3.5" />
               所有空间
             </button>
@@ -1261,7 +1248,7 @@ export const SpacesPage: React.FC<Props> = ({
               <select
                 value={activeWsId}
                 onChange={(e) => onEnterWorkspace(e.target.value)}
-                className="rounded-lg border border-slate-700/80 bg-slate-900/70 px-2.5 py-1.5 text-xs font-semibold outline-none focus:border-sky-500"
+                className="hex-input py-1 font-semibold"
               >
                 {workspaces.map((w) => (
                   <option key={w.id} value={w.id}>
@@ -1276,27 +1263,27 @@ export const SpacesPage: React.FC<Props> = ({
                   setWsIsEdit(true);
                   setWsModal(true);
                 }}
-                className="rounded-lg p-1.5 text-muted hover:bg-slate-800 hover:text-slate-100 cursor-pointer"
+                className="hex-btn-icon p-1.5"
               >
                 <Edit3 className="h-3.5 w-3.5" />
               </button>
             </div>
 
-            <span className="text-slate-600">/</span>
+            <span className="text-muted opacity-50">/</span>
 
             {/* Environment Pills */}
             <div className="flex flex-wrap items-center gap-1.5">
-              <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-slate-800 bg-slate-900/60 p-0.5">
+              <div className="surface-elevated inline-flex flex-wrap items-center gap-0.5 rounded-md border p-0.5">
                 {environments.map((env) => {
                   const selected = env.id === activeEnvId;
                   return (
                     <button
                       key={env.id}
                       onClick={() => onSelectEnv(env.id)}
-                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 rounded-[5px] px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
                         selected
-                          ? "bg-sky-600/20 text-sky-300 ring-1 ring-sky-500/40"
-                          : "text-muted hover:text-slate-200"
+                          ? "surface-card text-primary shadow-xs ring-1 ring-[var(--accent-border)]"
+                          : "text-muted hover:text-primary"
                       }`}
                     >
                       <span
@@ -1304,21 +1291,23 @@ export const SpacesPage: React.FC<Props> = ({
                         style={{ backgroundColor: env.color }}
                       />
                       {env.name}
-                      {env.protected && <Shield className="h-3 w-3 text-rose-400" />}
+                      {env.protected && (
+                        <Shield className="h-3 w-3 text-[var(--status-err-text)]" />
+                      )}
                     </button>
                   );
                 })}
                 <button
                   onClick={() => openEnvModal()}
                   title="新增发布环境"
-                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-muted hover:bg-slate-800 hover:text-sky-300 cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-[5px] px-2 py-1 text-[11px] text-muted hover-surface hover:text-accent cursor-pointer"
                 >
                   <Plus className="h-3 w-3" /> 环境
                 </button>
               </div>
 
               {activeEnvironment?.protected && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-medium text-rose-300">
+                <span className="hex-badge hex-badge-err">
                   <ShieldAlert className="h-3 w-3" />
                   受保护环境
                 </span>
@@ -1335,7 +1324,7 @@ export const SpacesPage: React.FC<Props> = ({
             <select
               value={selectedServerId}
               onChange={(e) => setSelectedServerId(e.target.value)}
-              className="max-w-[240px] rounded-lg border border-slate-700/80 bg-slate-900/70 px-2.5 py-1.5 text-xs outline-none focus:border-sky-500"
+              className="hex-input max-w-[240px] py-1"
             >
               {boundServers.length === 0 && <option value="">（尚未配置主机）</option>}
               {boundServers.map((s) => (
@@ -1347,7 +1336,7 @@ export const SpacesPage: React.FC<Props> = ({
             {boundServers.length === 0 && (
               <button
                 onClick={onGoRemote}
-                className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1.5 text-[11px] font-medium text-sky-300 hover:bg-sky-500/25 cursor-pointer"
+                className="inline-flex items-center rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-accent transition-opacity hover:opacity-90 cursor-pointer"
               >
                 + 去添加主机
               </button>
@@ -1402,18 +1391,20 @@ export const SpacesPage: React.FC<Props> = ({
                 <button
                   key={tab.key}
                   onClick={() => setInnerTab(tab.key)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
                     active
-                      ? "bg-sky-600 text-white shadow-xs"
-                      : "text-muted hover:bg-slate-800/60 hover:text-slate-100"
+                      ? "bg-[var(--accent)] text-white shadow-xs"
+                      : "text-secondary hover-surface"
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5" />
                   {tab.label}
                   {typeof tab.count === "number" && (
                     <span
-                      className={`rounded-full px-1.5 py-0.2 text-[10px] ${
-                        active ? "bg-white/20 text-white" : "bg-slate-800 text-muted"
+                      className={`rounded-full px-1.5 text-[10px] leading-4 ${
+                        active
+                          ? "bg-white/20 text-white"
+                          : "surface-elevated text-muted"
                       }`}
                     >
                       {tab.count}
@@ -1440,18 +1431,18 @@ export const SpacesPage: React.FC<Props> = ({
         {/* TAB 1: FLEXIBLE VISUAL STEP PIPELINE BUILDER                  */}
         {/* ============================================================ */}
         {innerTab === "pipelines" && (
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
             {/* Left Pipeline List */}
             <aside className="lg:col-span-3 space-y-3">
-              <div className="surface-card rounded-2xl border p-3.5 space-y-3">
+              <div className="surface-card rounded-lg border p-3.5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold">
+                  <span className="text-xs font-semibold text-primary">
                     空间流程 ({workflows.length})
                   </span>
                   <div className="flex items-center gap-1">
                     <button
                       onClick={handleCreateBlankWorkflow}
-                      className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-500 cursor-pointer"
+                      className="hex-btn-primary px-2 py-1 text-[11px]"
                     >
                       <Plus className="h-3 w-3" /> 新建
                     </button>
@@ -1459,13 +1450,13 @@ export const SpacesPage: React.FC<Props> = ({
                       <div className="relative">
                         <button
                           onClick={() => setShowTplDropdown((v) => !v)}
-                          className="inline-flex items-center gap-0.5 rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-muted hover:bg-slate-800 hover:text-slate-100 cursor-pointer"
+                          className="hex-btn-ghost px-2 py-1 text-[11px]"
                         >
                           模板
                           <ChevronDown className="h-3 w-3" />
                         </button>
                         {showTplDropdown && (
-                          <div className="surface-elevated absolute right-0 top-8 z-30 w-60 rounded-xl border p-1.5 shadow-2xl space-y-1">
+                          <div className="surface-popover absolute right-0 top-8 z-30 w-60 rounded-lg border p-1.5 space-y-0.5">
                             <div className="px-2 py-1 text-[10px] font-semibold uppercase text-muted">
                               导入步骤流程模板
                             </div>
@@ -1473,9 +1464,9 @@ export const SpacesPage: React.FC<Props> = ({
                               <button
                                 key={tpl.id}
                                 onClick={() => handleImportStepTemplate(tpl)}
-                                className="w-full rounded-lg px-2.5 py-2 text-left text-xs hover:bg-sky-500/15 cursor-pointer"
+                                className="w-full rounded-md px-2.5 py-1.5 text-left text-xs hover-surface cursor-pointer"
                               >
-                                <div className="font-medium truncate">{tpl.name}</div>
+                                <div className="font-medium text-primary truncate">{tpl.name}</div>
                                 <div className="text-[10px] text-muted">
                                   {tpl.steps.length} 个步骤
                                 </div>
@@ -1489,11 +1480,11 @@ export const SpacesPage: React.FC<Props> = ({
                 </div>
 
                 {workflows.length === 0 && !editingWf ? (
-                  <div className="rounded-xl border border-dashed border-slate-700/80 p-5 text-center space-y-2">
+                  <div className="rounded-lg border border-dashed border-strong p-5 text-center space-y-2">
                     <div className="text-xs text-muted">该空间还没有发布流程</div>
                     <button
                       onClick={handleCreateBlankWorkflow}
-                      className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-xs text-white hover:bg-sky-500 cursor-pointer"
+                      className="hex-btn-primary px-3 py-1.5"
                     >
                       <Plus className="h-3.5 w-3.5" /> 创建第一条流程
                     </button>
@@ -1511,14 +1502,14 @@ export const SpacesPage: React.FC<Props> = ({
                             setDirtyWf(false);
                             setWfMode("visual");
                           }}
-                          className={`group flex items-start justify-between gap-2 rounded-xl border p-2.5 text-xs transition cursor-pointer ${
+                          className={`group flex items-start justify-between gap-2 rounded-md border p-2.5 text-xs transition-colors cursor-pointer ${
                             active
-                              ? "border-sky-500/60 bg-sky-500/10"
-                              : "border-slate-800/80 hover:bg-slate-800/40"
+                              ? "border-[var(--accent-border)] bg-[var(--bg-active)]"
+                              : "border-subtle hover-surface"
                           }`}
                         >
                           <div className="min-w-0">
-                            <div className="font-medium truncate">{wf.name}</div>
+                            <div className="font-medium text-primary truncate">{wf.name}</div>
                             <div className="mt-0.5 text-[11px] text-muted">
                               {enabledCount}/{wf.steps.length} 个启用步骤
                             </div>
@@ -1529,7 +1520,7 @@ export const SpacesPage: React.FC<Props> = ({
                               e.stopPropagation();
                               handleDeleteWorkflow(wf);
                             }}
-                            className="rounded p-1 text-rose-400 opacity-0 group-hover:opacity-100 hover:bg-rose-500/15 cursor-pointer"
+                            className="rounded p-1 text-[var(--status-err-text)] opacity-0 group-hover:opacity-100 hover:bg-[var(--status-err-soft)] cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -1538,8 +1529,8 @@ export const SpacesPage: React.FC<Props> = ({
                     })}
 
                     {editingWf && !editingWf.id && (
-                      <div className="rounded-xl border border-amber-500/50 bg-amber-500/10 p-2.5 text-xs">
-                        <div className="font-medium text-amber-300 truncate">
+                      <div className="rounded-md border border-[var(--status-warn-border)] bg-[var(--status-warn-soft)] p-2.5 text-xs">
+                        <div className="font-medium text-[var(--status-warn-text)] truncate">
                           * {editingWf.name}（未保存）
                         </div>
                         <div className="mt-0.5 text-[11px] text-muted">
@@ -1553,9 +1544,9 @@ export const SpacesPage: React.FC<Props> = ({
 
               {/* Environment Quick Summary Card */}
               {activeEnvironment && (
-                <div className="surface-card rounded-2xl border p-3.5 space-y-2 text-xs">
+                <div className="surface-card rounded-lg border p-3.5 space-y-2 text-xs">
                   <div className="flex items-center justify-between">
-                    <span className="flex items-center gap-1.5 font-semibold">
+                    <span className="flex items-center gap-1.5 font-semibold text-primary">
                       <span
                         className="h-2.5 w-2.5 rounded-full"
                         style={{ backgroundColor: activeEnvironment.color }}
@@ -1564,7 +1555,7 @@ export const SpacesPage: React.FC<Props> = ({
                     </span>
                     <button
                       onClick={() => openEnvModal(activeEnvironment)}
-                      className="text-[11px] text-sky-400 hover:underline cursor-pointer"
+                      className="text-[11px] text-accent hover:underline cursor-pointer"
                     >
                       编辑
                     </button>
@@ -1581,34 +1572,36 @@ export const SpacesPage: React.FC<Props> = ({
             </aside>
 
             {/* Right Visual Step Builder Canvas */}
-            <section className="lg:col-span-9 space-y-4">
+            <section className="lg:col-span-9 space-y-3.5">
               {!editingWf ? (
-                <div className="surface-card rounded-2xl border p-12 text-center space-y-3">
-                  <GitBranch className="mx-auto h-8 w-8 text-sky-400/70" />
-                  <div className="text-sm font-semibold">创建你的第一条步骤发布流水线</div>
+                <div className="surface-card rounded-lg border p-12 text-center space-y-3">
+                  <GitBranch className="mx-auto h-7 w-7 text-accent opacity-80" />
+                  <div className="text-sm font-semibold text-primary">
+                    创建你的第一条步骤发布流水线
+                  </div>
                   <p className="mx-auto max-w-md text-xs text-muted">
                     将构建、打包、上传、远端脚本、健康探活像积木一样按需组合，切换不同环境即可复用同一套流程发布。
                   </p>
                   <button
                     onClick={handleCreateBlankWorkflow}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-medium text-white hover:bg-sky-500 cursor-pointer"
+                    className="hex-btn-primary px-4 py-1.5"
                   >
-                    <Plus className="h-4 w-4" /> 新建发布流程
+                    <Plus className="h-3.5 w-3.5" /> 新建发布流程
                   </button>
                 </div>
               ) : (
                 <>
                   {/* Pipeline Action Header */}
-                  <div className="surface-card rounded-2xl border p-4 space-y-3">
+                  <div className="surface-card rounded-lg border p-4 space-y-3">
                     <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="flex-1 min-w-[220px] space-y-1.5">
+                      <div className="flex-1 min-w-[220px] space-y-1">
                         <input
                           value={editingWf.name}
                           onChange={(e) =>
                             updateEditingWf({ ...editingWf, name: e.target.value })
                           }
                           placeholder="流程名称"
-                          className="w-full rounded-lg border border-transparent bg-transparent px-2 py-1 text-base font-bold outline-none hover:border-slate-700 focus:border-sky-500 focus:bg-slate-900/60"
+                          className="w-full rounded-md border border-transparent bg-transparent px-2 py-0.5 text-[15px] font-semibold text-primary outline-none hover:border-strong focus:border-[var(--accent)] focus:bg-[var(--bg-input)]"
                         />
                         <input
                           value={editingWf.description || ""}
@@ -1616,54 +1609,54 @@ export const SpacesPage: React.FC<Props> = ({
                             updateEditingWf({ ...editingWf, description: e.target.value })
                           }
                           placeholder="一句话描述此流程的用途..."
-                          className="w-full rounded-lg border border-transparent bg-transparent px-2 py-0.5 text-xs text-muted outline-none hover:border-slate-700 focus:border-sky-500 focus:bg-slate-900/60"
+                          className="w-full rounded-md border border-transparent bg-transparent px-2 py-0.5 text-xs text-muted outline-none hover:border-strong focus:border-[var(--accent)] focus:bg-[var(--bg-input)]"
                         />
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
                         <input
                           value={wfRunVersion}
                           onChange={(e) => setWfRunVersion(e.target.value)}
                           placeholder="版本号（留空自动生成）"
-                          className="w-40 rounded-lg border border-slate-700/80 bg-slate-900/70 px-2.5 py-1.5 font-mono text-xs outline-none focus:border-sky-500"
+                          className="hex-input w-40 font-mono"
                         />
                         <button
                           onClick={() => switchWfMode(wfMode === "visual" ? "yaml" : "visual")}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 hover:bg-slate-800 cursor-pointer"
+                          className="hex-btn-ghost"
                         >
                           <Code2 className="h-3.5 w-3.5" />
                           {wfMode === "visual" ? "切换 YAML" : "切换可视化"}
                         </button>
                         <button
                           onClick={() => handleSaveWorkflow(false)}
-                          className={`inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 font-medium cursor-pointer ${
+                          className={
                             dirtyWf
-                              ? "border-amber-500/60 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
-                              : "border-slate-700 hover:bg-slate-800"
-                          }`}
+                              ? "inline-flex items-center gap-1 rounded-md border border-[var(--status-warn-border)] bg-[var(--status-warn-soft)] px-3 py-1.5 text-xs font-medium text-[var(--status-warn-text)] transition-opacity hover:opacity-90 cursor-pointer"
+                              : "hex-btn-ghost px-3"
+                          }
                         >
                           <Save className="h-3.5 w-3.5" />
                           {dirtyWf ? "保存更改 *" : "已保存"}
                         </button>
                         <button
                           onClick={handleRunWorkflow}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 font-semibold text-white hover:bg-emerald-500 shadow-sm cursor-pointer"
+                          className="inline-flex items-center gap-1.5 rounded-md bg-[var(--status-ok)] px-3.5 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90 cursor-pointer"
                         >
-                          <Play className="h-3.5 w-3.5 fill-current" />
+                          <Play className="h-3 w-3 fill-current" />
                           立即发布{activeEnvironment ? `（${activeEnvironment.name}）` : ""}
                         </button>
                       </div>
                     </div>
 
                     {/* Template variable chips + optional runtime overrides */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-2.5 text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-subtle pt-2.5 text-[11px]">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-muted">可用变量（点击复制）：</span>
                         {varChips.map((chip) => (
                           <button
                             key={chip}
                             onClick={() => copyVarChip(chip)}
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-700/70 bg-slate-900/60 px-1.5 py-0.5 font-mono text-[10px] text-sky-300 hover:border-sky-500/60 hover:bg-sky-500/10 cursor-pointer"
+                            className="surface-elevated inline-flex items-center gap-1 rounded border border-subtle px-1.5 py-0.5 font-mono text-[10px] text-accent transition-colors hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)] cursor-pointer"
                           >
                             {chip}
                             <Copy className="h-2.5 w-2.5 opacity-60" />
@@ -1672,7 +1665,7 @@ export const SpacesPage: React.FC<Props> = ({
                       </div>
                       <button
                         onClick={() => setShowRuntimeVars((v) => !v)}
-                        className="inline-flex items-center gap-1 text-muted hover:text-sky-300 cursor-pointer shrink-0"
+                        className="inline-flex items-center gap-1 text-muted hover:text-accent cursor-pointer shrink-0"
                       >
                         {showRuntimeVars ? (
                           <ChevronDown className="h-3.5 w-3.5" />
@@ -1684,17 +1677,17 @@ export const SpacesPage: React.FC<Props> = ({
                     </div>
 
                     {showRuntimeVars && (
-                      <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-3 space-y-1.5 text-xs">
+                      <div className="surface-elevated rounded-md border p-3 space-y-1.5 text-xs">
                         <div className="text-[11px] text-muted">
-                          每行一个 <code className="text-sky-300">KEY=VALUE</code>，步骤中通过{" "}
-                          <code className="text-sky-300">{"{{vars.KEY}}"}</code> 引用（如 BRANCH=main）：
+                          每行一个 <code className="text-accent">KEY=VALUE</code>，步骤中通过{" "}
+                          <code className="text-accent">{"{{vars.KEY}}"}</code> 引用（如 BRANCH=main）：
                         </div>
                         <textarea
                           rows={2}
                           value={runtimeVarsText}
                           onChange={(e) => setRuntimeVarsText(e.target.value)}
                           placeholder={"BRANCH=main\nTAG=latest"}
-                          className="w-full rounded-lg border border-slate-700 bg-slate-950/60 p-2 font-mono text-xs outline-none focus:border-sky-500"
+                          className="surface-code w-full rounded-md border p-2 font-mono text-xs outline-none focus:border-[var(--accent)]"
                         />
                       </div>
                     )}
@@ -1702,7 +1695,7 @@ export const SpacesPage: React.FC<Props> = ({
 
                   {/* YAML Mode */}
                   {wfMode === "yaml" ? (
-                    <div className="surface-card rounded-2xl border p-4 space-y-2">
+                    <div className="surface-card rounded-lg border p-4 space-y-2">
                       <div className="flex items-center justify-between text-xs text-muted">
                         <span>YAML 双向同步编辑（支持粘贴复用、版本管理）</span>
                         <button
@@ -1710,7 +1703,7 @@ export const SpacesPage: React.FC<Props> = ({
                             const ok = await copyToClipboard(yamlText);
                             onToast(ok ? "已复制 YAML" : "复制失败", ok ? "ok" : "err");
                           }}
-                          className="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-0.5 hover:bg-slate-800 cursor-pointer"
+                          className="hex-btn-ghost px-2 py-0.5 text-[11px]"
                         >
                           <Copy className="h-3 w-3" /> 复制 YAML
                         </button>
@@ -1723,12 +1716,12 @@ export const SpacesPage: React.FC<Props> = ({
                           setDirtyWf(true);
                         }}
                         spellCheck={false}
-                        className="w-full rounded-xl border border-slate-700 bg-[#080c14] p-4 font-mono text-xs leading-relaxed text-emerald-300 outline-none focus:border-sky-500"
+                        className="surface-code w-full rounded-md border p-3.5 font-mono text-xs leading-relaxed text-[var(--status-ok-text)] outline-none focus:border-[var(--accent)]"
                       />
                     </div>
                   ) : (
                     /* Visual Step Chain */
-                    <div className="space-y-2">
+                    <div className="space-y-1.5">
                       {editingWf.steps.map((step, idx) => {
                         const meta = getStepMeta(step.type);
                         const StepIcon = meta.icon;
@@ -1736,19 +1729,19 @@ export const SpacesPage: React.FC<Props> = ({
                         return (
                           <React.Fragment key={`${step.id}-${idx}`}>
                             <div
-                              className={`surface-card rounded-2xl border p-4 transition ${
+                              className={`surface-card rounded-lg border p-3.5 transition-opacity ${
                                 step.enabled ? "" : "opacity-55"
                               }`}
                             >
                               {/* Step Header */}
-                              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800/70">
+                              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-subtle">
                                 <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
-                                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-800 font-mono text-[11px] font-bold text-slate-200">
+                                  <span className="surface-elevated flex h-5 w-5 shrink-0 items-center justify-center rounded-full border font-mono text-[10px] font-semibold text-primary">
                                     {idx + 1}
                                   </span>
 
                                   <span
-                                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium shrink-0 ${meta.badgeClass}`}
+                                    className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-medium shrink-0 ${meta.badgeClass}`}
                                   >
                                     <StepIcon className="h-3 w-3" />
                                     {meta.shortLabel}
@@ -1757,7 +1750,7 @@ export const SpacesPage: React.FC<Props> = ({
                                   <input
                                     value={step.name}
                                     onChange={(e) => patchStep(idx, { name: e.target.value })}
-                                    className="min-w-[160px] flex-1 rounded-md border border-transparent bg-transparent px-1.5 py-0.5 text-xs font-semibold outline-none hover:border-slate-700 focus:border-sky-500 focus:bg-slate-900/60"
+                                    className="min-w-[160px] flex-1 rounded border border-transparent bg-transparent px-1.5 py-0.5 text-xs font-semibold text-primary outline-none hover:border-strong focus:border-[var(--accent)] focus:bg-[var(--bg-input)]"
                                   />
 
                                   <div className="flex items-center gap-1 text-[10px] text-muted">
@@ -1765,14 +1758,14 @@ export const SpacesPage: React.FC<Props> = ({
                                     <input
                                       value={step.id}
                                       onChange={(e) => patchStep(idx, { id: e.target.value })}
-                                      className="w-28 rounded border border-slate-800 bg-slate-900/60 px-1.5 py-0.5 font-mono text-[10px] outline-none focus:border-sky-500"
+                                      className="hex-input w-28 py-0.5 px-1.5 font-mono text-[10px]"
                                     />
                                   </div>
                                 </div>
 
                                 {/* Step Toolbar */}
-                                <div className="flex items-center gap-1 text-xs shrink-0">
-                                  <label className="inline-flex items-center gap-1 rounded-md border border-slate-700/70 px-2 py-1 text-[11px] cursor-pointer">
+                                <div className="flex items-center gap-0.5 text-xs shrink-0">
+                                  <label className="inline-flex items-center gap-1 rounded-md border border-strong px-2 py-0.5 text-[11px] text-secondary cursor-pointer mr-1">
                                     <input
                                       type="checkbox"
                                       checked={step.enabled}
@@ -1786,7 +1779,7 @@ export const SpacesPage: React.FC<Props> = ({
                                     title="上移"
                                     disabled={idx === 0}
                                     onClick={() => moveStep(idx, -1)}
-                                    className="rounded-md p-1.5 hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                                    className="hex-btn-icon p-1.5"
                                   >
                                     <ArrowUp className="h-3.5 w-3.5" />
                                   </button>
@@ -1794,14 +1787,14 @@ export const SpacesPage: React.FC<Props> = ({
                                     title="下移"
                                     disabled={idx === editingWf.steps.length - 1}
                                     onClick={() => moveStep(idx, 1)}
-                                    className="rounded-md p-1.5 hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                                    className="hex-btn-icon p-1.5"
                                   >
                                     <ArrowDown className="h-3.5 w-3.5" />
                                   </button>
                                   <button
                                     title="复制步骤"
                                     onClick={() => duplicateStep(idx)}
-                                    className="rounded-md p-1.5 hover:bg-slate-800 cursor-pointer"
+                                    className="hex-btn-icon p-1.5"
                                   >
                                     <Copy className="h-3.5 w-3.5" />
                                   </button>
@@ -1813,8 +1806,8 @@ export const SpacesPage: React.FC<Props> = ({
                                         [step.id]: !m[step.id],
                                       }))
                                     }
-                                    className={`rounded-md p-1.5 hover:bg-slate-800 cursor-pointer ${
-                                      advOpen ? "text-sky-400" : "text-muted"
+                                    className={`hex-btn-icon p-1.5 ${
+                                      advOpen ? "!text-accent bg-[var(--accent-soft)]" : ""
                                     }`}
                                   >
                                     <Settings2 className="h-3.5 w-3.5" />
@@ -1825,7 +1818,7 @@ export const SpacesPage: React.FC<Props> = ({
                                       const next = editingWf.steps.filter((_, i) => i !== idx);
                                       updateEditingWf({ ...editingWf, steps: next });
                                     }}
-                                    className="rounded-md p-1.5 text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+                                    className="rounded-md p-1.5 text-[var(--status-err-text)] hover:bg-[var(--status-err-soft)] cursor-pointer"
                                   >
                                     <Trash2 className="h-3.5 w-3.5" />
                                   </button>
@@ -1840,21 +1833,21 @@ export const SpacesPage: React.FC<Props> = ({
                                       <label className="mb-1 block text-[11px] text-muted">
                                         执行工作目录 (cwd)
                                       </label>
-                                      <div className="flex gap-2">
+                                      <div className="flex gap-1.5">
                                         <input
                                           value={step.config?.cwd || ""}
                                           onChange={(e) =>
                                             patchStepConfig(idx, "cwd", e.target.value)
                                           }
                                           placeholder="{{workspace.repo_root}}"
-                                          className="flex-1 rounded-lg border border-slate-700 bg-slate-900/80 px-2.5 py-1.5 font-mono text-xs outline-none focus:border-sky-500"
+                                          className="hex-input flex-1 font-mono"
                                         />
                                         <button
                                           onClick={async () => {
                                             const dir = await pickDirectory("选择命令执行目录");
                                             if (dir) patchStepConfig(idx, "cwd", dir);
                                           }}
-                                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 hover:bg-slate-800 cursor-pointer"
+                                          className="hex-btn-ghost px-2.5"
                                         >
                                           <FolderOpen className="h-3.5 w-3.5" />
                                         </button>
@@ -1872,7 +1865,7 @@ export const SpacesPage: React.FC<Props> = ({
                                         }
                                         spellCheck={false}
                                         placeholder="pnpm install && pnpm build"
-                                        className="w-full rounded-lg border border-slate-700 bg-[#080c14] p-2.5 font-mono text-xs text-sky-200 outline-none focus:border-sky-500"
+                                        className="surface-code w-full rounded-md border p-2.5 font-mono text-xs outline-none focus:border-[var(--accent)]"
                                       />
                                     </div>
                                   </>
@@ -1891,14 +1884,14 @@ export const SpacesPage: React.FC<Props> = ({
                                             patchStepConfig(idx, "source_path", e.target.value)
                                           }
                                           placeholder="{{workspace.repo_root}}/dist"
-                                          className="flex-1 rounded-lg border border-slate-700 bg-slate-900/80 px-2.5 py-1.5 font-mono text-xs outline-none focus:border-sky-500"
+                                          className="hex-input flex-1 font-mono"
                                         />
                                         <button
                                           onClick={async () => {
                                             const dir = await pickDirectory("选择要打包的目录");
                                             if (dir) patchStepConfig(idx, "source_path", dir);
                                           }}
-                                          className="rounded-lg border border-slate-700 px-2 hover:bg-slate-800 cursor-pointer"
+                                          className="hex-btn-ghost px-2"
                                         >
                                           <FolderOpen className="h-3.5 w-3.5" />
                                         </button>
@@ -1914,7 +1907,7 @@ export const SpacesPage: React.FC<Props> = ({
                                           patchStepConfig(idx, "package_name", e.target.value)
                                         }
                                         placeholder="web-{{vars.version}}"
-                                        className="w-full rounded-lg border border-slate-700 bg-slate-900/80 px-2.5 py-1.5 font-mono text-xs outline-none focus:border-sky-500"
+                                        className="hex-input w-full font-mono"
                                       />
                                     </div>
                                   </div>
@@ -1933,14 +1926,14 @@ export const SpacesPage: React.FC<Props> = ({
                                             patchStepConfig(idx, "local_path", e.target.value)
                                           }
                                           placeholder="{{steps.step-pack.archive_path}}"
-                                          className="flex-1 rounded-lg border border-slate-700 bg-slate-900/80 px-2.5 py-1.5 font-mono text-xs outline-none focus:border-sky-500"
+                                          className="hex-input flex-1 font-mono"
                                         />
                                         <button
                                           onClick={async () => {
                                             const f = await pickFile("选择本地文件");
                                             if (f) patchStepConfig(idx, "local_path", f);
                                           }}
-                                          className="rounded-lg border border-slate-700 px-2 hover:bg-slate-800 cursor-pointer"
+                                          className="hex-btn-ghost px-2"
                                         >
                                           <FolderOpen className="h-3.5 w-3.5" />
                                         </button>
@@ -1956,7 +1949,7 @@ export const SpacesPage: React.FC<Props> = ({
                                           patchStepConfig(idx, "remote_path", e.target.value)
                                         }
                                         placeholder="{{env.deploy_root}}/packages/app-{{vars.version}}.tar.gz"
-                                        className="w-full rounded-lg border border-slate-700 bg-slate-900/80 px-2.5 py-1.5 font-mono text-xs outline-none focus:border-sky-500"
+                                        className="hex-input w-full font-mono"
                                       />
                                     </div>
                                   </div>
@@ -1968,7 +1961,7 @@ export const SpacesPage: React.FC<Props> = ({
                                       <label className="text-[11px] text-muted">
                                         远端 Bash 脚本（在目标主机执行）
                                       </label>
-                                      <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer">
+                                      <label className="inline-flex items-center gap-1.5 text-[11px] text-secondary cursor-pointer">
                                         <input
                                           type="checkbox"
                                           checked={Boolean(step.config?.use_sudo)}
@@ -1987,7 +1980,7 @@ export const SpacesPage: React.FC<Props> = ({
                                       }
                                       spellCheck={false}
                                       placeholder={"set -e\ncd {{env.deploy_root}}\n..."}
-                                      className="w-full rounded-lg border border-slate-700 bg-[#080c14] p-2.5 font-mono text-xs text-violet-200 outline-none focus:border-sky-500"
+                                      className="surface-code w-full rounded-md border p-2.5 font-mono text-xs outline-none focus:border-[var(--accent)]"
                                     />
                                   </div>
                                 )}
@@ -2004,7 +1997,7 @@ export const SpacesPage: React.FC<Props> = ({
                                           patchStepConfig(idx, "url", e.target.value)
                                         }
                                         placeholder="http://{{server.host}}:{{env.gateway_port}}/health"
-                                        className="w-full rounded-lg border border-slate-700 bg-slate-900/80 px-2.5 py-1.5 font-mono text-xs outline-none focus:border-sky-500"
+                                        className="hex-input w-full font-mono"
                                       />
                                     </div>
                                     <div className="md:col-span-2">
@@ -2021,7 +2014,7 @@ export const SpacesPage: React.FC<Props> = ({
                                             Number(e.target.value) || 200
                                           )
                                         }
-                                        className="w-full rounded-lg border border-slate-700 bg-slate-900/80 px-2.5 py-1.5 font-mono text-xs"
+                                        className="hex-input w-full font-mono"
                                       />
                                     </div>
                                     <div className="md:col-span-2">
@@ -2038,7 +2031,7 @@ export const SpacesPage: React.FC<Props> = ({
                                             Number(e.target.value) || 1
                                           )
                                         }
-                                        className="w-full rounded-lg border border-slate-700 bg-slate-900/80 px-2.5 py-1.5 font-mono text-xs"
+                                        className="hex-input w-full font-mono"
                                       />
                                     </div>
                                     <div className="md:col-span-2">
@@ -2055,7 +2048,7 @@ export const SpacesPage: React.FC<Props> = ({
                                             Number(e.target.value) || 1
                                           )
                                         }
-                                        className="w-full rounded-lg border border-slate-700 bg-slate-900/80 px-2.5 py-1.5 font-mono text-xs"
+                                        className="hex-input w-full font-mono"
                                       />
                                     </div>
                                   </div>
@@ -2075,14 +2068,14 @@ export const SpacesPage: React.FC<Props> = ({
                                           Number(e.target.value) || 1
                                         )
                                       }
-                                      className="w-28 rounded-lg border border-slate-700 bg-slate-900/80 px-2.5 py-1.5 font-mono text-xs"
+                                      className="hex-input w-28 font-mono"
                                     />
                                   </div>
                                 )}
 
                                 {step.type === "native_host_deploy" && (
                                   <div className="space-y-2.5">
-                                    <div className="flex flex-wrap items-center gap-4 text-[11px]">
+                                    <div className="flex flex-wrap items-center gap-4 text-[11px] text-secondary">
                                       <label className="inline-flex items-center gap-1.5 cursor-pointer">
                                         <input
                                           type="checkbox"
@@ -2116,7 +2109,7 @@ export const SpacesPage: React.FC<Props> = ({
                                     </div>
 
                                     {services.length === 0 ? (
-                                      <div className="rounded-lg border border-dashed border-slate-700 p-2.5 text-[11px] text-muted">
+                                      <div className="rounded-md border border-dashed border-strong p-2.5 text-[11px] text-muted">
                                         当前空间尚未定义「多服务清单」，你可以切换到上方「多服务清单」添加服务，或改用「本地命令 + SFTP + 远端脚本」步骤。
                                       </div>
                                     ) : (
@@ -2135,7 +2128,7 @@ export const SpacesPage: React.FC<Props> = ({
                                                   .map((s) => s.id)
                                               )
                                             }
-                                            className="text-sky-400 hover:underline cursor-pointer"
+                                            className="text-accent hover:underline cursor-pointer"
                                           >
                                             全选默认
                                           </button>
@@ -2157,10 +2150,10 @@ export const SpacesPage: React.FC<Props> = ({
                                                     : [...list, svc.id];
                                                   patchStepConfig(idx, "service_ids", next);
                                                 }}
-                                                className={`rounded-md border px-2 py-1 text-[11px] transition cursor-pointer ${
+                                                className={`rounded-md border px-2 py-1 text-[11px] transition-colors cursor-pointer ${
                                                   checked
-                                                    ? "border-fuchsia-500/60 bg-fuchsia-500/20 text-fuchsia-200"
-                                                    : "border-slate-700/70 text-muted hover:text-slate-200"
+                                                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-accent font-medium"
+                                                    : "border-strong text-muted hover-surface"
                                                 }`}
                                               >
                                                 {svc.name || svc.id}
@@ -2175,7 +2168,7 @@ export const SpacesPage: React.FC<Props> = ({
 
                                 {/* Advanced Policy (collapsible) */}
                                 {advOpen && (
-                                  <div className="mt-2 grid grid-cols-1 gap-3 rounded-xl border border-slate-800 bg-slate-900/40 p-3 md:grid-cols-12">
+                                  <div className="surface-elevated mt-2 grid grid-cols-1 gap-3 rounded-md border p-3 md:grid-cols-12">
                                     <div className="md:col-span-3">
                                       <label className="mb-1 block text-[11px] text-muted">
                                         超时时间 (秒)
@@ -2189,11 +2182,11 @@ export const SpacesPage: React.FC<Props> = ({
                                             timeout_sec: Number(e.target.value) || 300,
                                           })
                                         }
-                                        className="w-full rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1 font-mono text-xs"
+                                        className="hex-input w-full py-1 font-mono"
                                       />
                                     </div>
-                                    <div className="md:col-span-3 flex items-end pb-1.5">
-                                      <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer">
+                                    <div className="md:col-span-3 flex items-end pb-1">
+                                      <label className="inline-flex items-center gap-1.5 text-[11px] text-secondary cursor-pointer">
                                         <input
                                           type="checkbox"
                                           checked={Boolean(step.continue_on_error)}
@@ -2218,7 +2211,7 @@ export const SpacesPage: React.FC<Props> = ({
                                           })
                                         }
                                         placeholder="例如：curl -X POST https://webhook..."
-                                        className="w-full rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1 font-mono text-xs"
+                                        className="hex-input w-full py-1 font-mono"
                                       />
                                     </div>
                                   </div>
@@ -2229,7 +2222,7 @@ export const SpacesPage: React.FC<Props> = ({
                             {/* Connector Arrow */}
                             {idx < editingWf.steps.length - 1 && (
                               <div className="flex justify-center py-0.5">
-                                <div className="h-4 w-0.5 bg-slate-700/80" />
+                                <div className="h-3.5 w-px bg-[var(--border-strong)]" />
                               </div>
                             )}
                           </React.Fragment>
@@ -2237,13 +2230,13 @@ export const SpacesPage: React.FC<Props> = ({
                       })}
 
                       {/* Add Step Palette */}
-                      <div className="surface-card rounded-2xl border border-dashed p-4 space-y-2.5">
+                      <div className="surface-card rounded-lg border border-dashed border-strong p-3.5 space-y-2.5">
                         <div className="flex items-center justify-between text-xs">
-                          <span className="font-semibold text-muted">
+                          <span className="font-medium text-muted">
                             + 添加发布步骤（点击即追加到流程末尾，可随时调整顺序）
                           </span>
                         </div>
-                        <div className="flex flex-wrap gap-2">
+                        <div className="flex flex-wrap gap-1.5">
                           {STEP_CATALOG.map((st) => {
                             const Icon = st.icon;
                             return (
@@ -2251,7 +2244,7 @@ export const SpacesPage: React.FC<Props> = ({
                                 key={st.value}
                                 title={st.hint}
                                 onClick={() => addStep(st.value)}
-                                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition hover:brightness-125 cursor-pointer ${st.badgeClass}`}
+                                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-opacity hover:opacity-85 cursor-pointer ${st.badgeClass}`}
                               >
                                 <Plus className="h-3 w-3" />
                                 <Icon className="h-3.5 w-3.5" />
@@ -2276,21 +2269,18 @@ export const SpacesPage: React.FC<Props> = ({
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs text-muted">
-                当前空间已登记 <strong className="text-sky-400">{services.length}</strong>{" "}
+                当前空间已登记 <strong className="text-accent">{services.length}</strong>{" "}
                 个服务模块。纯自定义流程空间无需登记服务；多微服务项目可在此集中管理并一键批量发布。
               </div>
-              <button
-                onClick={() => openServiceModal()}
-                className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 cursor-pointer"
-              >
+              <button onClick={() => openServiceModal()} className="hex-btn-primary px-3 py-1.5">
                 <Plus className="h-3.5 w-3.5" /> 添加服务定义
               </button>
             </div>
 
             {services.length === 0 ? (
-              <div className="surface-card rounded-2xl border border-dashed p-10 text-center space-y-3">
-                <Boxes className="mx-auto h-8 w-8 text-muted" />
-                <div className="text-sm font-semibold">当前空间暂无服务清单</div>
+              <div className="surface-card rounded-lg border border-dashed border-strong p-10 text-center space-y-2.5">
+                <Boxes className="mx-auto h-7 w-7 text-muted" />
+                <div className="text-[13px] font-semibold text-primary">当前空间暂无服务清单</div>
                 <p className="mx-auto max-w-md text-xs text-muted">
                   你可以直接在「发布流程」中自由编排步骤发布；如果你的项目包含多个微服务/微前端需要统一版本与启停管理，可点击上方「添加服务定义」。
                 </p>
@@ -2315,27 +2305,29 @@ export const SpacesPage: React.FC<Props> = ({
                 />
 
                 {/* Service Definition Management Table */}
-                <div className="surface-card rounded-2xl border p-4 space-y-3">
-                  <div className="text-xs font-semibold">服务配置定义编辑</div>
+                <div className="surface-card rounded-lg border p-4 space-y-3">
+                  <div className="text-xs font-semibold text-primary">服务配置定义编辑</div>
                   <div className="overflow-auto">
                     <table className="w-full text-left text-xs">
-                      <thead className="border-b border-slate-800 text-[11px] text-muted">
+                      <thead className="border-b border-subtle text-[11px] text-muted">
                         <tr>
-                          <th className="py-2 pr-3">ID / 名称</th>
-                          <th className="py-2 pr-3">类型</th>
-                          <th className="py-2 pr-3">代码子目录</th>
-                          <th className="py-2 pr-3">构建命令</th>
-                          <th className="py-2 text-right">操作</th>
+                          <th className="py-2 pr-3 font-medium">ID / 名称</th>
+                          <th className="py-2 pr-3 font-medium">类型</th>
+                          <th className="py-2 pr-3 font-medium">代码子目录</th>
+                          <th className="py-2 pr-3 font-medium">构建命令</th>
+                          <th className="py-2 text-right font-medium">操作</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-800/60">
+                      <tbody className="divide-y divide-subtle">
                         {services.map((svc) => (
-                          <tr key={svc.id}>
+                          <tr key={svc.id} className="hover-surface">
                             <td className="py-2 pr-3">
-                              <div className="font-medium">{svc.name}</div>
+                              <div className="font-medium text-primary">{svc.name}</div>
                               <div className="font-mono text-[10px] text-muted">{svc.id}</div>
                             </td>
-                            <td className="py-2 pr-3 font-mono text-[11px]">{svc.type}</td>
+                            <td className="py-2 pr-3 font-mono text-[11px] text-secondary">
+                              {svc.type}
+                            </td>
                             <td className="py-2 pr-3 font-mono text-[11px] text-muted">
                               {svc.repo_dir}
                             </td>
@@ -2345,7 +2337,7 @@ export const SpacesPage: React.FC<Props> = ({
                             <td className="py-2 text-right space-x-1">
                               <button
                                 onClick={() => openServiceModal(svc)}
-                                className="rounded p-1 hover:bg-slate-800 cursor-pointer"
+                                className="hex-btn-icon p-1"
                               >
                                 <Edit3 className="h-3.5 w-3.5" />
                               </button>
@@ -2366,7 +2358,7 @@ export const SpacesPage: React.FC<Props> = ({
                                     onToast(e.message, "err");
                                   }
                                 }}
-                                className="rounded p-1 text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+                                className="rounded p-1 text-[var(--status-err-text)] hover:bg-[var(--status-err-soft)] cursor-pointer"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
@@ -2387,42 +2379,37 @@ export const SpacesPage: React.FC<Props> = ({
         {/* ============================================================ */}
         {innerTab === "environments" && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div className="text-xs text-muted">
                 每个环境独立维护部署根目录、网关端口、绑定主机列表、自定义环境变量与生产防误触保护。
               </div>
-              <button
-                onClick={() => openEnvModal()}
-                className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 cursor-pointer"
-              >
+              <button onClick={() => openEnvModal()} className="hex-btn-primary px-3 py-1.5">
                 <Plus className="h-3.5 w-3.5" /> 新增隔离环境
               </button>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
               {environments.map((env) => {
                 const isCurrent = env.id === activeEnvId;
                 const envServers = servers.filter((s) => env.server_ids.includes(s.id));
                 return (
                   <div
                     key={env.id}
-                    className={`surface-card rounded-2xl border p-4 space-y-3 text-xs ${
-                      isCurrent ? "border-sky-500/60" : ""
+                    className={`surface-card rounded-lg border p-4 space-y-3 text-xs ${
+                      isCurrent ? "border-[var(--accent-border)]" : ""
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <span
-                          className="h-3 w-3 rounded-full"
+                          className="h-2.5 w-2.5 rounded-full"
                           style={{ backgroundColor: env.color }}
                         />
                         <div>
-                          <div className="font-semibold text-sm flex items-center gap-1.5">
+                          <div className="font-semibold text-[13px] text-primary flex items-center gap-1.5">
                             {env.name}
                             {env.protected && (
-                              <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] text-rose-300">
-                                受保护
-                              </span>
+                              <span className="hex-badge hex-badge-err">受保护</span>
                             )}
                           </div>
                           <div className="font-mono text-[11px] text-muted">
@@ -2430,25 +2417,24 @@ export const SpacesPage: React.FC<Props> = ({
                           </div>
                         </div>
                       </div>
-                      <div className="flex items-center gap-1">
-                        <button
-                          onClick={() => openEnvModal(env)}
-                          className="rounded p-1 hover:bg-slate-800 cursor-pointer"
-                        >
+                      <div className="flex items-center gap-0.5">
+                        <button onClick={() => openEnvModal(env)} className="hex-btn-icon p-1">
                           <Edit3 className="h-3.5 w-3.5" />
                         </button>
                         <button
                           onClick={() => deleteEnv(env)}
-                          className="rounded p-1 text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+                          className="rounded p-1 text-[var(--status-err-text)] hover:bg-[var(--status-err-soft)] cursor-pointer"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     </div>
 
-                    <div className="space-y-1 rounded-xl bg-slate-900/40 p-2.5 font-mono text-[11px] text-muted">
+                    <div className="surface-elevated space-y-1 rounded-md border p-2.5 font-mono text-[11px] text-muted">
                       <div>deploy_root: {env.deploy_root}</div>
-                      <div>gateway_port: {env.gateway_port} · run_user: {env.run_user}</div>
+                      <div>
+                        gateway_port: {env.gateway_port} · run_user: {env.run_user}
+                      </div>
                       <div>
                         绑定主机：
                         {envServers.length > 0
@@ -2460,10 +2446,7 @@ export const SpacesPage: React.FC<Props> = ({
                     {Object.keys(env.variables || {}).length > 0 && (
                       <div className="flex flex-wrap gap-1">
                         {Object.entries(env.variables).map(([k, v]) => (
-                          <span
-                            key={k}
-                            className="rounded bg-slate-800/80 px-1.5 py-0.5 font-mono text-[10px] text-sky-300"
-                          >
+                          <span key={k} className="hex-badge font-mono text-accent">
                             {k}={v}
                           </span>
                         ))}
@@ -2478,12 +2461,12 @@ export const SpacesPage: React.FC<Props> = ({
                             onSelectEnv(env.id);
                             setInnerTab("pipelines");
                           }}
-                          className="shrink-0 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-500/25 cursor-pointer"
+                          className="shrink-0 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-accent transition-opacity hover:opacity-90 cursor-pointer"
                         >
                           切换到此环境
                         </button>
                       ) : (
-                        <span className="shrink-0 text-[11px] font-medium text-emerald-400">
+                        <span className="shrink-0 text-[11px] font-medium text-[var(--status-ok-text)]">
                           当前选中
                         </span>
                       )}
@@ -2516,8 +2499,8 @@ export const SpacesPage: React.FC<Props> = ({
         {innerTab === "history" && (
           <div className="space-y-4">
             {tasks.filter((t) => t.status === "running").length > 0 && (
-              <div className="surface-card rounded-2xl border border-sky-500/40 p-4 space-y-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-sky-300">
+              <div className="surface-card rounded-lg border border-[var(--accent-border)] p-4 space-y-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-accent">
                   <Activity className="h-4 w-4 animate-pulse" />
                   正在执行中的发布任务
                 </div>
@@ -2527,22 +2510,24 @@ export const SpacesPage: React.FC<Props> = ({
                     <div
                       key={t.id}
                       onClick={() => onOpenTask(t.id)}
-                      className="flex items-center justify-between rounded-xl border border-sky-500/30 bg-sky-500/10 px-3.5 py-2.5 text-xs cursor-pointer hover:bg-sky-500/15"
+                      className="flex items-center justify-between rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3.5 py-2 text-xs cursor-pointer transition-opacity hover:opacity-90"
                     >
                       <div>
-                        <div className="font-semibold">{t.title}</div>
+                        <div className="font-semibold text-primary">{t.title}</div>
                         <div className="text-[11px] text-muted">
                           阶段：{t.stage} · 进度 {t.percent}%
                         </div>
                       </div>
-                      <span className="text-sky-300 font-medium">查看实时日志 →</span>
+                      <span className="text-accent font-medium">查看实时日志 →</span>
                     </div>
                   ))}
               </div>
             )}
 
-            <div className="surface-card rounded-2xl border p-4 space-y-3">
-              <div className="text-xs font-semibold">历史发布审计记录 ({history.length})</div>
+            <div className="surface-card rounded-lg border p-4 space-y-3">
+              <div className="text-xs font-semibold text-primary">
+                历史发布审计记录 ({history.length})
+              </div>
               {history.length === 0 ? (
                 <div className="py-10 text-center text-xs text-muted">
                   当前空间暂无发布历史记录
@@ -2550,36 +2535,36 @@ export const SpacesPage: React.FC<Props> = ({
               ) : (
                 <div className="overflow-auto">
                   <table className="w-full text-left text-xs">
-                    <thead className="border-b border-slate-800 text-[11px] text-muted">
+                    <thead className="border-b border-subtle text-[11px] text-muted">
                       <tr>
-                        <th className="py-2 pr-3">状态</th>
-                        <th className="py-2 pr-3">任务标题</th>
-                        <th className="py-2 pr-3">版本</th>
-                        <th className="py-2 pr-3">目标主机</th>
-                        <th className="py-2 pr-3">耗时</th>
-                        <th className="py-2 text-right">时间</th>
+                        <th className="py-2 pr-3 font-medium">状态</th>
+                        <th className="py-2 pr-3 font-medium">任务标题</th>
+                        <th className="py-2 pr-3 font-medium">版本</th>
+                        <th className="py-2 pr-3 font-medium">目标主机</th>
+                        <th className="py-2 pr-3 font-medium">耗时</th>
+                        <th className="py-2 text-right font-medium">时间</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/60">
+                    <tbody className="divide-y divide-subtle">
                       {history.map((h) => (
                         <tr
                           key={h.id}
                           onClick={() => onOpenTask(h.task_id)}
-                          className="hover:bg-slate-800/40 cursor-pointer"
+                          className="hover-surface cursor-pointer"
                         >
                           <td className="py-2.5 pr-3">
                             {h.status === "success" ? (
-                              <span className="inline-flex items-center gap-1 text-emerald-400">
+                              <span className="inline-flex items-center gap-1 text-[var(--status-ok-text)]">
                                 <CheckCircle2 className="h-3.5 w-3.5" /> 成功
                               </span>
                             ) : (
-                              <span className="inline-flex items-center gap-1 text-rose-400">
+                              <span className="inline-flex items-center gap-1 text-[var(--status-err-text)]">
                                 <XCircle className="h-3.5 w-3.5" /> {h.status}
                               </span>
                             )}
                           </td>
-                          <td className="py-2.5 pr-3 font-medium">{h.title}</td>
-                          <td className="py-2.5 pr-3 font-mono text-[11px] text-sky-300">
+                          <td className="py-2.5 pr-3 font-medium text-primary">{h.title}</td>
+                          <td className="py-2.5 pr-3 font-mono text-[11px] text-accent">
                             {h.version || "-"}
                           </td>
                           <td className="py-2.5 pr-3 text-muted">{h.server_name || "-"}</td>
@@ -2613,71 +2598,62 @@ export const SpacesPage: React.FC<Props> = ({
       {/* Workspace Edit Modal */}
       {wsModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+          className="hex-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
           onClick={() => setWsModal(false)}
         >
           <div
-            className="surface-card w-full max-w-lg rounded-2xl border p-5 space-y-4 shadow-2xl"
+            className="surface-popover w-full max-w-lg rounded-xl border p-5 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">编辑发布空间</h3>
-              <button
-                onClick={() => setWsModal(false)}
-                className="rounded-lg p-1 text-muted hover:bg-slate-800 cursor-pointer"
-              >
+              <h3 className="text-sm font-semibold text-primary">编辑发布空间</h3>
+              <button onClick={() => setWsModal(false)} className="hex-btn-icon p-1">
                 <X className="h-4 w-4" />
               </button>
             </div>
             <div className="space-y-3 text-xs">
               <div>
-                <label className="mb-1 block text-muted">空间名称 *</label>
+                <label className="mb-1 block text-[11px] text-muted">空间名称 *</label>
                 <input
                   value={wsEdit.name || ""}
                   onChange={(e) => setWsEdit({ ...wsEdit, name: e.target.value })}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2"
+                  className="hex-input w-full py-1.5"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-muted">本地代码根目录</label>
+                <label className="mb-1 block text-[11px] text-muted">本地代码根目录</label>
                 <div className="flex gap-2">
                   <input
                     value={wsEdit.repo_root || ""}
                     onChange={(e) => setWsEdit({ ...wsEdit, repo_root: e.target.value })}
-                    className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono"
+                    className="hex-input flex-1 py-1.5 font-mono"
                   />
                   <button
                     onClick={async () => {
                       const dir = await pickDirectory("选择代码目录");
                       if (dir) setWsEdit((prev) => ({ ...prev, repo_root: dir }));
                     }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-2 hover:bg-slate-800 cursor-pointer"
+                    className="hex-btn-ghost"
                   >
                     <FolderOpen className="h-3.5 w-3.5" /> 浏览
                   </button>
                 </div>
               </div>
               <div>
-                <label className="mb-1 block text-muted">空间描述</label>
+                <label className="mb-1 block text-[11px] text-muted">空间描述</label>
                 <textarea
                   rows={2}
                   value={wsEdit.description || ""}
                   onChange={(e) => setWsEdit({ ...wsEdit, description: e.target.value })}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2"
+                  className="hex-input w-full py-1.5"
                 />
               </div>
             </div>
             <div className="flex justify-end gap-2">
-              <button
-                onClick={() => setWsModal(false)}
-                className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs hover:bg-slate-800 cursor-pointer"
-              >
+              <button onClick={() => setWsModal(false)} className="hex-btn-ghost px-3.5">
                 取消
               </button>
-              <button
-                onClick={saveWorkspace}
-                className="rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-sky-500 cursor-pointer"
-              >
+              <button onClick={saveWorkspace} className="hex-btn-primary px-4">
                 保存
               </button>
             </div>
@@ -2688,21 +2664,18 @@ export const SpacesPage: React.FC<Props> = ({
       {/* Environment Add/Edit Modal */}
       {envModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+          className="hex-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
           onClick={() => setEnvModal(false)}
         >
           <div
-            className="surface-card max-h-[90vh] w-full max-w-xl overflow-auto rounded-2xl border p-5 space-y-4 shadow-2xl"
+            className="surface-popover max-h-[90vh] w-full max-w-xl overflow-auto rounded-xl border p-5 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">
+              <h3 className="text-sm font-semibold text-primary">
                 {envIsEdit ? "编辑发布环境" : "新增隔离环境"}
               </h3>
-              <button
-                onClick={() => setEnvModal(false)}
-                className="rounded-lg p-1 text-muted hover:bg-slate-800 cursor-pointer"
-              >
+              <button onClick={() => setEnvModal(false)} className="hex-btn-icon p-1">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -2724,7 +2697,7 @@ export const SpacesPage: React.FC<Props> = ({
                         require_confirm: p.code === "prod",
                       }))
                     }
-                    className="inline-flex items-center gap-1 rounded-full border border-slate-700 px-2.5 py-0.5 hover:bg-slate-800 cursor-pointer"
+                    className="hex-btn-ghost rounded-full px-2.5 py-0.5 text-[11px]"
                   >
                     <span
                       className="h-2 w-2 rounded-full"
@@ -2738,57 +2711,57 @@ export const SpacesPage: React.FC<Props> = ({
 
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div>
-                <label className="mb-1 block text-muted">环境名称 *</label>
+                <label className="mb-1 block text-[11px] text-muted">环境名称 *</label>
                 <input
                   value={envEdit.name || ""}
                   onChange={(e) => setEnvEdit({ ...envEdit, name: e.target.value })}
                   placeholder="例如：生产环境 / 华东现场"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5"
+                  className="hex-input w-full"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-muted">环境代码 (code) *</label>
+                <label className="mb-1 block text-[11px] text-muted">环境代码 (code) *</label>
                 <input
                   value={envEdit.code || ""}
                   onChange={(e) => setEnvEdit({ ...envEdit, code: e.target.value })}
                   placeholder="test / staging / prod"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono"
+                  className="hex-input w-full font-mono"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-muted">远端部署根目录</label>
+                <label className="mb-1 block text-[11px] text-muted">远端部署根目录</label>
                 <input
                   value={envEdit.deploy_root || ""}
                   onChange={(e) => setEnvEdit({ ...envEdit, deploy_root: e.target.value })}
                   placeholder="/opt/apps"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono"
+                  className="hex-input w-full font-mono"
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="mb-1 block text-muted">网关端口</label>
+                  <label className="mb-1 block text-[11px] text-muted">网关端口</label>
                   <input
                     type="number"
                     value={envEdit.gateway_port ?? 80}
                     onChange={(e) =>
                       setEnvEdit({ ...envEdit, gateway_port: Number(e.target.value) || 80 })
                     }
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono"
+                    className="hex-input w-full font-mono"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-muted">标识色</label>
+                  <label className="mb-1 block text-[11px] text-muted">标识色</label>
                   <input
                     type="color"
-                    value={envEdit.color || "#10b981"}
+                    value={envEdit.color || "#22c55e"}
                     onChange={(e) => setEnvEdit({ ...envEdit, color: e.target.value })}
-                    className="h-8 w-full rounded-lg border border-slate-700 bg-slate-900 p-0.5 cursor-pointer"
+                    className="hex-input h-8 w-full p-0.5 cursor-pointer"
                   />
                 </div>
               </div>
             </div>
 
-            <div className="flex flex-wrap gap-4 text-xs">
+            <div className="flex flex-wrap gap-4 text-xs text-secondary">
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
                 <input
                   type="checkbox"
@@ -2806,11 +2779,11 @@ export const SpacesPage: React.FC<Props> = ({
             </div>
 
             <div className="space-y-1.5 text-xs">
-              <div className="text-muted">绑定主机（留空表示允许选择任意主机）</div>
+              <div className="text-[11px] text-muted">绑定主机（留空表示允许选择任意主机）</div>
               {servers.length === 0 ? (
                 <div className="text-[11px] text-muted">暂无服务器，可稍后在「远程连接」中添加。</div>
               ) : (
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap gap-1.5">
                   {servers.map((srv) => {
                     const list = envEdit.server_ids || [];
                     const checked = list.includes(srv.id);
@@ -2824,10 +2797,10 @@ export const SpacesPage: React.FC<Props> = ({
                             : [...list, srv.id];
                           setEnvEdit({ ...envEdit, server_ids: next });
                         }}
-                        className={`rounded-lg border px-2.5 py-1 text-[11px] cursor-pointer ${
+                        className={`rounded-md border px-2.5 py-1 text-[11px] transition-colors cursor-pointer ${
                           checked
-                            ? "border-sky-500 bg-sky-500/20 text-sky-200"
-                            : "border-slate-700 text-muted hover:text-slate-200"
+                            ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-accent font-medium"
+                            : "border-strong text-muted hover-surface"
                         }`}
                       >
                         {srv.name} ({srv.host})
@@ -2839,7 +2812,7 @@ export const SpacesPage: React.FC<Props> = ({
             </div>
 
             <div className="space-y-1 text-xs">
-              <label className="block text-muted">
+              <label className="block text-[11px] text-muted">
                 环境专属变量（每行 KEY=VALUE，步骤中用 {"{{env.KEY}}"} 引用）
               </label>
               <textarea
@@ -2847,21 +2820,15 @@ export const SpacesPage: React.FC<Props> = ({
                 value={envVarsText}
                 onChange={(e) => setEnvVarsText(e.target.value)}
                 placeholder={"APP_SERVICE=my-api\nKEEP_RELEASES=5"}
-                className="w-full rounded-lg border border-slate-700 bg-slate-900 p-2.5 font-mono text-xs"
+                className="surface-code w-full rounded-md border p-2.5 font-mono text-xs outline-none focus:border-[var(--accent)]"
               />
             </div>
 
             <div className="flex justify-end gap-2">
-              <button
-                onClick={() => setEnvModal(false)}
-                className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs hover:bg-slate-800 cursor-pointer"
-              >
+              <button onClick={() => setEnvModal(false)} className="hex-btn-ghost px-3.5">
                 取消
               </button>
-              <button
-                onClick={saveEnv}
-                className="rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-sky-500 cursor-pointer"
-              >
+              <button onClick={saveEnv} className="hex-btn-primary px-4">
                 保存环境
               </button>
             </div>
@@ -2872,50 +2839,47 @@ export const SpacesPage: React.FC<Props> = ({
       {/* Service Add/Edit Modal */}
       {svcModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+          className="hex-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
           onClick={() => setSvcModal(false)}
         >
           <div
-            className="surface-card max-h-[90vh] w-full max-w-xl overflow-auto rounded-2xl border p-5 space-y-4 shadow-2xl"
+            className="surface-popover max-h-[90vh] w-full max-w-xl overflow-auto rounded-xl border p-5 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">
+              <h3 className="text-sm font-semibold text-primary">
                 {svcIsEdit ? "编辑服务定义" : "新增服务定义"}
               </h3>
-              <button
-                onClick={() => setSvcModal(false)}
-                className="rounded-lg p-1 text-muted hover:bg-slate-800 cursor-pointer"
-              >
+              <button onClick={() => setSvcModal(false)} className="hex-btn-icon p-1">
                 <X className="h-4 w-4" />
               </button>
             </div>
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div>
-                <label className="mb-1 block text-muted">服务 ID *</label>
+                <label className="mb-1 block text-[11px] text-muted">服务 ID *</label>
                 <input
                   disabled={svcIsEdit}
                   value={svcEdit.id || ""}
                   onChange={(e) => setSvcEdit({ ...svcEdit, id: e.target.value })}
                   placeholder="my-api-server"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono disabled:opacity-60"
+                  className="hex-input w-full font-mono"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-muted">服务名称 *</label>
+                <label className="mb-1 block text-[11px] text-muted">服务名称 *</label>
                 <input
                   value={svcEdit.name || ""}
                   onChange={(e) => setSvcEdit({ ...svcEdit, name: e.target.value })}
                   placeholder="核心 API 服务"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5"
+                  className="hex-input w-full"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-muted">分类</label>
+                <label className="mb-1 block text-[11px] text-muted">分类</label>
                 <select
                   value={svcEdit.category || "backend"}
                   onChange={(e) => setSvcEdit({ ...svcEdit, category: e.target.value })}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5"
+                  className="hex-input w-full"
                 >
                   <option value="backend">后端服务</option>
                   <option value="frontend">前端站点</option>
@@ -2923,11 +2887,11 @@ export const SpacesPage: React.FC<Props> = ({
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-muted">类型</label>
+                <label className="mb-1 block text-[11px] text-muted">类型</label>
                 <select
                   value={svcEdit.type || "java-jar"}
                   onChange={(e) => setSvcEdit({ ...svcEdit, type: e.target.value })}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5"
+                  className="hex-input w-full"
                 >
                   <option value="java-jar">java-jar</option>
                   <option value="quarkus-fast-jar">quarkus-fast-jar</option>
@@ -2936,15 +2900,15 @@ export const SpacesPage: React.FC<Props> = ({
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-muted">代码子目录</label>
+                <label className="mb-1 block text-[11px] text-muted">代码子目录</label>
                 <input
                   value={svcEdit.repo_dir || "."}
                   onChange={(e) => setSvcEdit({ ...svcEdit, repo_dir: e.target.value })}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono"
+                  className="hex-input w-full font-mono"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-muted">产物目录 / 文件</label>
+                <label className="mb-1 block text-[11px] text-muted">产物目录 / 文件</label>
                 <input
                   value={
                     svcEdit.category === "frontend"
@@ -2957,19 +2921,19 @@ export const SpacesPage: React.FC<Props> = ({
                       : setSvcEdit({ ...svcEdit, artifact_file: e.target.value })
                   }
                   placeholder={svcEdit.category === "frontend" ? "dist" : "target/app.jar"}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono"
+                  className="hex-input w-full font-mono"
                 />
               </div>
               <div className="col-span-2">
-                <label className="mb-1 block text-muted">本地构建命令</label>
+                <label className="mb-1 block text-[11px] text-muted">本地构建命令</label>
                 <input
                   value={svcEdit.build_cmd || ""}
                   onChange={(e) => setSvcEdit({ ...svcEdit, build_cmd: e.target.value })}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono"
+                  className="hex-input w-full font-mono"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-muted">监听端口</label>
+                <label className="mb-1 block text-[11px] text-muted">监听端口</label>
                 <input
                   type="number"
                   value={svcEdit.port ?? ""}
@@ -2979,29 +2943,23 @@ export const SpacesPage: React.FC<Props> = ({
                       port: e.target.value ? Number(e.target.value) : null,
                     })
                   }
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono"
+                  className="hex-input w-full font-mono"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-muted">systemd 服务名</label>
+                <label className="mb-1 block text-[11px] text-muted">systemd 服务名</label>
                 <input
                   value={svcEdit.service_name || ""}
                   onChange={(e) => setSvcEdit({ ...svcEdit, service_name: e.target.value })}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono"
+                  className="hex-input w-full font-mono"
                 />
               </div>
             </div>
             <div className="flex justify-end gap-2">
-              <button
-                onClick={() => setSvcModal(false)}
-                className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs hover:bg-slate-800 cursor-pointer"
-              >
+              <button onClick={() => setSvcModal(false)} className="hex-btn-ghost px-3.5">
                 取消
               </button>
-              <button
-                onClick={saveService}
-                className="rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-sky-500 cursor-pointer"
-              >
+              <button onClick={saveService} className="hex-btn-primary px-4">
                 保存服务
               </button>
             </div>

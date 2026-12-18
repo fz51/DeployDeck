@@ -46,6 +46,9 @@ export interface Server {
   run_user: string;
   tags: string[];
   notes: string;
+  group?: string;
+  favorite?: boolean;
+  color?: string;
   created_at?: string;
   updated_at?: string;
 }
@@ -229,6 +232,10 @@ export interface ServerMetrics {
   disk_avail_gb: number;
   disk_percent: number;
   listening_ports: number;
+  os_name?: string;
+  ip_addr?: string;
+  net_rx_kbps?: number;
+  net_tx_kbps?: number;
   collected_at: string;
 }
 
@@ -369,6 +376,46 @@ export interface RemoteFileEntry {
 export interface SftpListResult {
   cwd: string;
   entries: RemoteFileEntry[];
+}
+
+export interface LocalFileEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  is_symlink: boolean;
+  size: number;
+  modified_at: string;
+}
+
+export interface LocalFsListResult {
+  cwd: string;
+  parent: string | null;
+  entries: LocalFileEntry[];
+}
+
+export interface CommandSnippet {
+  id: string;
+  name: string;
+  group: string;
+  command: string;
+  description: string;
+  auto_enter: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface TunnelInfo {
+  id: string;
+  server_id: string;
+  name: string;
+  local_host: string;
+  local_port: number;
+  remote_host: string;
+  remote_port: number;
+  active_conns: number;
+  status: "running" | "error" | string;
+  error?: string;
+  created_at: string;
 }
 
 export interface SharedFileItem {

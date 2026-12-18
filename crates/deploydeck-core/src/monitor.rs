@@ -111,6 +111,10 @@ pub async fn collect_metrics(runner: &SshRunner, deploy_root: &str) -> ServerMet
         disk_avail_gb: 0.0,
         disk_percent: 0.0,
         listening_ports: 0,
+        os_name: String::new(),
+        ip_addr: String::new(),
+        net_rx_kbps: 0.0,
+        net_tx_kbps: 0.0,
         collected_at: Utc::now(),
     };
 
@@ -125,6 +129,12 @@ pub async fn collect_metrics(runner: &SshRunner, deploy_root: &str) -> ServerMet
         r#"
 set +e
 echo "HOSTNAME=$(hostname)"
+OS_VAL=$(grep '^PRETTY_NAME=' /etc/os-release 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d '"')
+if [ -z "$OS_VAL" ]; then OS_VAL=$(uname -sr 2>/dev/null); fi
+echo "OS_NAME=$OS_VAL"
+IP_VAL=$(hostname -I 2>/dev/null | awk '{{print $1}}')
+if [ -z "$IP_VAL" ]; then IP_VAL=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{{for(i=1;i<=NF;i++) if($i=="src"){{print $(i+1); exit}}}}'); fi
+echo "IP_ADDR=$IP_VAL"
 echo "UPTIME=$(uptime -p 2>/dev/null || uptime | sed 's/.*up \([^,]*\),.*/\1/')"
 echo "CORES=$(nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo 2>/dev/null || echo 1)"
 if [ -r /proc/loadavg ]; then
@@ -132,9 +142,20 @@ if [ -r /proc/loadavg ]; then
 else
   echo "LOAD=0,0,0"
 fi
+HAS_STAT=0
+HAS_NET=0
 if [ -r /proc/stat ]; then
+  HAS_STAT=1
   read -r _ u1 n1 s1 i1 w1 q1 sq1 st1 _ < /proc/stat
+fi
+if [ -r /proc/net/dev ]; then
+  HAS_NET=1
+  NET1=$(awk 'NR>2 {{gsub(/:/," "); if($1!="lo"){{rx+=$2; tx+=$10}}}} END {{printf "%.0f %.0f", rx+0, tx+0}}' /proc/net/dev 2>/dev/null)
+fi
+if [ "$HAS_STAT" = "1" ] || [ "$HAS_NET" = "1" ]; then
   sleep 0.25
+fi
+if [ "$HAS_STAT" = "1" ]; then
   read -r _ u2 n2 s2 i2 w2 q2 sq2 st2 _ < /proc/stat
   t1=$((u1+n1+s1+i1+w1+q1+sq1+st1))
   t2=$((u2+n2+s2+i2+w2+q2+sq2+st2))
@@ -147,6 +168,18 @@ if [ -r /proc/stat ]; then
   fi
 else
   echo "CPU=0.0"
+fi
+if [ "$HAS_NET" = "1" ]; then
+  NET2=$(awk 'NR>2 {{gsub(/:/," "); if($1!="lo"){{rx+=$2; tx+=$10}}}} END {{printf "%.0f %.0f", rx+0, tx+0}}' /proc/net/dev 2>/dev/null)
+  read -r rx1 tx1 <<EOF
+$NET1
+EOF
+  read -r rx2 tx2 <<EOF
+$NET2
+EOF
+  awk -v r1="${{rx1:-0}}" -v t1="${{tx1:-0}}" -v r2="${{rx2:-0}}" -v t2="${{tx2:-0}}" 'BEGIN{{dr=r2-r1; if(dr<0) dr=0; dt=t2-t1; if(dt<0) dt=0; printf "NET=%.1f,%.1f\n", (dr/0.25)/1024.0, (dt/0.25)/1024.0}}'
+else
+  echo "NET=0.0,0.0"
 fi
 if [ -r /proc/meminfo ]; then
   awk '
@@ -233,8 +266,20 @@ fi
                 }
             }
             "PORTS" => res.listening_ports = val.parse().unwrap_or(0),
+            "OS_NAME" => res.os_name = val.to_string(),
+            "IP_ADDR" => res.ip_addr = val.to_string(),
+            "NET" => {
+                let parts: Vec<&str> = val.split(',').collect();
+                if parts.len() == 2 {
+                    res.net_rx_kbps = parts[0].parse().unwrap_or(0.0);
+                    res.net_tx_kbps = parts[1].parse().unwrap_or(0.0);
+                }
+            }
             _ => {}
         }
+    }
+    if res.ip_addr.is_empty() {
+        res.ip_addr = runner.server().host.clone();
     }
     res
 }

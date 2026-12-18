@@ -1,78 +1,420 @@
 @import "tailwindcss";
 @import "@xterm/xterm/css/xterm.css";
 
-:root {
+/* ============================================================================
+ * HexHub Design System Tokens — Obsidian-Neutral (Dark) & Crisp Daylight (Light)
+ * Shared contract consumed by theme-chrome and remote-hub modules.
+ * ============================================================================ */
+
+:root,
+html.dark {
   color-scheme: dark;
-  --bg-app: #0b0f19;
-  --bg-rail: #0d1322;
-  --bg-panel: #111827;
-  --bg-card: #151e30;
-  --bg-elevated: #1b263c;
-  --bg-hover: rgba(148, 163, 184, 0.08);
-  --border-subtle: rgba(148, 163, 184, 0.14);
-  --border-strong: rgba(148, 163, 184, 0.24);
-  --text-main: #f1f5f9;
-  --text-muted: #94a3b8;
-  --accent-soft: rgba(14, 165, 233, 0.14);
+
+  /* Layered Neutral Obsidian Surfaces */
+  --bg-app: #0f1115;
+  --bg-rail: #111318;
+  --bg-sidebar: #15181e;
+  --bg-tabbar: #13161c;
+  --bg-panel: #161920;
+  --bg-card: #1b1f27;
+  --bg-elevated: #222732;
+  --bg-input: #12151b;
+  --bg-code: #0d1016;
+  --bg-hover: rgba(255, 255, 255, 0.05);
+  --bg-active: rgba(79, 110, 247, 0.14);
+
+  /* Crisp 1px Hairlines */
+  --border-subtle: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.14);
+
+  /* Neutral Typography */
+  --text-primary: #e6e9ef;
+  --text-main: var(--text-primary);
+  --text-secondary: #a6b0c0;
+  --text-muted: #788296;
+
+  /* Indigo-Blue Brand Accent */
+  --accent: #4f6ef7;
+  --accent-hover: #617df9;
+  --accent-blue: #3b82f6;
+  --accent-soft: rgba(79, 110, 247, 0.15);
+  --accent-border: rgba(79, 110, 247, 0.4);
+  --accent-text: #859eff;
+
+  /* Semantic Status Colors */
+  --status-ok: #22c55e;
+  --status-ok-soft: rgba(34, 197, 94, 0.14);
+  --status-ok-border: rgba(34, 197, 94, 0.32);
+  --status-ok-text: #4ade80;
+
+  --status-warn: #f59e0b;
+  --status-warn-soft: rgba(245, 158, 11, 0.14);
+  --status-warn-border: rgba(245, 158, 11, 0.35);
+  --status-warn-text: #fbbf24;
+
+  --status-err: #ef4444;
+  --status-err-soft: rgba(239, 68, 68, 0.14);
+  --status-err-border: rgba(239, 68, 68, 0.35);
+  --status-err-text: #f87171;
+
+  --status-info: #3b82f6;
+  --status-info-soft: rgba(59, 130, 246, 0.14);
+  --status-info-border: rgba(59, 130, 246, 0.35);
+  --status-info-text: #60a5fa;
+
+  /* Elevation & Scrollbars */
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-popover: 0 14px 34px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --backdrop-modal: rgba(5, 7, 11, 0.64);
+  --selection-bg: rgba(79, 110, 247, 0.28);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.13);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.25);
+
+  accent-color: var(--accent);
 }
 
 html.light {
   color-scheme: light;
-  --bg-app: #f3f6fb;
-  --bg-rail: #ffffff;
-  --bg-panel: #f8fafc;
+
+  /* Crisp Daylight Chrome Surfaces */
+  --bg-app: #f4f6f9;
+  --bg-rail: #eef1f6;
+  --bg-sidebar: #f8f9fc;
+  --bg-tabbar: #edf0f5;
+  --bg-panel: #ffffff;
   --bg-card: #ffffff;
-  --bg-elevated: #f1f5f9;
-  --bg-hover: rgba(15, 23, 42, 0.05);
-  --border-subtle: rgba(15, 23, 42, 0.1);
-  --border-strong: rgba(15, 23, 42, 0.18);
-  --text-main: #0f172a;
-  --text-muted: #475569;
-  --accent-soft: rgba(14, 165, 233, 0.1);
+  --bg-elevated: #eef1f6;
+  --bg-input: #ffffff;
+  --bg-code: #f5f7fb;
+  --bg-hover: rgba(15, 23, 42, 0.045);
+  --bg-active: rgba(59, 102, 245, 0.1);
+
+  /* Crisp 1px Hairlines */
+  --border-subtle: #e2e6ee;
+  --border-strong: #cbd3e1;
+
+  /* Rich Readable Daylight Typography */
+  --text-primary: #141820;
+  --text-main: var(--text-primary);
+  --text-secondary: #475164;
+  --text-muted: #5a6475;
+
+  /* Indigo-Blue Brand Accent */
+  --accent: #3b66f5;
+  --accent-hover: #2d55e0;
+  --accent-blue: #2563eb;
+  --accent-soft: rgba(59, 102, 245, 0.1);
+  --accent-border: rgba(59, 102, 245, 0.35);
+  --accent-text: #2d55e0;
+
+  /* Semantic Status Colors */
+  --status-ok: #16a34a;
+  --status-ok-soft: rgba(22, 163, 74, 0.1);
+  --status-ok-border: rgba(22, 163, 74, 0.28);
+  --status-ok-text: #15803d;
+
+  --status-warn: #d97706;
+  --status-warn-soft: rgba(217, 119, 6, 0.1);
+  --status-warn-border: rgba(217, 119, 6, 0.3);
+  --status-warn-text: #b45309;
+
+  --status-err: #dc2626;
+  --status-err-soft: rgba(220, 38, 38, 0.1);
+  --status-err-border: rgba(220, 38, 38, 0.28);
+  --status-err-text: #b91c1c;
+
+  --status-info: #2563eb;
+  --status-info-soft: rgba(37, 99, 235, 0.1);
+  --status-info-border: rgba(37, 99, 235, 0.28);
+  --status-info-text: #1d4ed8;
+
+  /* Elevation & Scrollbars */
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-popover: 0 12px 30px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.06);
+  --backdrop-modal: rgba(15, 23, 42, 0.36);
+  --selection-bg: rgba(59, 102, 245, 0.2);
+  --scrollbar-thumb: rgba(15, 23, 42, 0.16);
+  --scrollbar-thumb-hover: rgba(15, 23, 42, 0.3);
+
+  accent-color: var(--accent);
 }
 
-body {
-  background-color: var(--bg-app);
-  color: var(--text-main);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  overflow: hidden;
-  -webkit-font-smoothing: antialiased;
+/* ============================================================================
+ * Base Reset & Typography
+ * ============================================================================ */
+
+@layer base {
+  body {
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI",
+      "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-size: 12px;
+    line-height: 1.5;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: "JetBrains Mono", "SF Mono", "Menlo", "Monaco", "Cascadia Code",
+      ui-monospace, monospace;
+  }
 }
 
-.surface-rail {
-  background-color: var(--bg-rail);
-  border-color: var(--border-subtle);
+/* ============================================================================
+ * HexHub Semantic Surface, Typography & Control Utilities
+ * Placed in @layer components so Tailwind utility modifiers override cleanly.
+ * ============================================================================ */
+
+@layer components {
+  .surface-app {
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+  }
+
+  .surface-rail {
+    background-color: var(--bg-rail);
+    border-color: var(--border-subtle);
+  }
+
+  .surface-sidebar {
+    background-color: var(--bg-sidebar);
+    border-color: var(--border-subtle);
+  }
+
+  .surface-tabbar {
+    background-color: var(--bg-tabbar);
+    border-color: var(--border-subtle);
+  }
+
+  .surface-panel {
+    background-color: var(--bg-panel);
+    border-color: var(--border-subtle);
+  }
+
+  .surface-card {
+    background-color: var(--bg-card);
+    border-color: var(--border-subtle);
+    box-shadow: var(--shadow-card);
+  }
+
+  .surface-elevated {
+    background-color: var(--bg-elevated);
+    border-color: var(--border-subtle);
+  }
+
+  .surface-code {
+    background-color: var(--bg-code);
+    border-color: var(--border-subtle);
+    color: var(--text-primary);
+  }
+
+  .surface-popover {
+    background-color: var(--bg-card);
+    border-color: var(--border-strong);
+    box-shadow: var(--shadow-popover);
+  }
+
+  .border-subtle {
+    border-color: var(--border-subtle);
+  }
+
+  .border-strong {
+    border-color: var(--border-strong);
+  }
+
+  .divide-subtle > :not([hidden]) {
+    border-color: var(--border-subtle);
+  }
+
+  .text-primary {
+    color: var(--text-primary);
+  }
+
+  .text-secondary {
+    color: var(--text-secondary);
+  }
+
+  .text-muted {
+    color: var(--text-muted);
+  }
+
+  .text-accent {
+    color: var(--accent-text);
+  }
+
+  .hover-surface {
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+  }
+  .hover-surface:hover {
+    background-color: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  /* Recessed Crisp Inputs / Selects / Textareas */
+  .hex-input {
+    background-color: var(--bg-input);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    padding: 0.375rem 0.625rem;
+    font-size: 0.75rem;
+    line-height: 1.25rem;
+    outline: none;
+    transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+  }
+  .hex-input::placeholder {
+    color: var(--text-muted);
+    opacity: 0.82;
+  }
+  .hex-input:hover:not(:disabled):not(:focus) {
+    border-color: var(--text-muted);
+  }
+  .hex-input:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+  .hex-input:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  /* HexHub Primary Indigo-Blue CTA */
+  .hex-btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    background-color: var(--accent);
+    color: #ffffff;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 0.375rem 0.75rem;
+    font-size: 0.75rem;
+    line-height: 1.125rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 140ms ease, box-shadow 140ms ease, opacity 140ms ease;
+  }
+  .hex-btn-primary:hover:not(:disabled) {
+    background-color: var(--accent-hover);
+  }
+  .hex-btn-primary:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  /* HexHub Hairline Secondary / Ghost Button */
+  .hex-btn-ghost {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    background-color: transparent;
+    color: var(--text-secondary);
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    padding: 0.375rem 0.6875rem;
+    font-size: 0.75rem;
+    line-height: 1.125rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+  }
+  .hex-btn-ghost:hover:not(:disabled) {
+    background-color: var(--bg-hover);
+    color: var(--text-primary);
+  }
+  .hex-btn-ghost:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  /* Borderless Compact Icon Button */
+  .hex-btn-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+  .hex-btn-icon:hover:not(:disabled) {
+    background-color: var(--bg-hover);
+    color: var(--text-primary);
+  }
+  .hex-btn-icon:disabled {
+    opacity: 0.38;
+    cursor: not-allowed;
+  }
+
+  /* Compact Neutral & Semantic Badges (each variant works standalone or with .hex-badge) */
+  .hex-badge,
+  .hex-badge-accent,
+  .hex-badge-ok,
+  .hex-badge-warn,
+  .hex-badge-err,
+  .hex-badge-info {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    flex-shrink: 0;
+    white-space: nowrap;
+    border-radius: 5px;
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-elevated);
+    color: var(--text-secondary);
+    padding: 0.125rem 0.4375rem;
+    font-size: 10px;
+    line-height: 1.3;
+    font-weight: 500;
+  }
+
+  .hex-badge-accent {
+    border-color: var(--accent-border);
+    background-color: var(--accent-soft);
+    color: var(--accent-text);
+  }
+
+  .hex-badge-ok {
+    border-color: var(--status-ok-border);
+    background-color: var(--status-ok-soft);
+    color: var(--status-ok-text);
+  }
+
+  .hex-badge-warn {
+    border-color: var(--status-warn-border);
+    background-color: var(--status-warn-soft);
+    color: var(--status-warn-text);
+  }
+
+  .hex-badge-err {
+    border-color: var(--status-err-border);
+    background-color: var(--status-err-soft);
+    color: var(--status-err-text);
+  }
+
+  .hex-badge-info {
+    border-color: var(--status-info-border);
+    background-color: var(--status-info-soft);
+    color: var(--status-info-text);
+  }
+
+  /* Modal Backdrop */
+  .hex-backdrop {
+    background-color: var(--backdrop-modal);
+    backdrop-filter: blur(4px);
+  }
 }
 
-.surface-panel {
-  background-color: var(--bg-panel);
-  border-color: var(--border-subtle);
-}
+/* ============================================================================
+ * Ultra-Thin 6px macOS-Style Scrollbars
+ * ============================================================================ */
 
-.surface-card {
-  background-color: var(--bg-card);
-  border-color: var(--border-subtle);
-}
-
-.surface-elevated {
-  background-color: var(--bg-elevated);
-  border-color: var(--border-subtle);
-}
-
-.text-muted {
-  color: var(--text-muted);
-}
-
-/* 亮色模式下让暗色输入框/下拉框自动柔和适配 */
-html.light input:not([type="checkbox"]):not([type="radio"]),
-html.light select,
-html.light textarea {
-  background-color: #ffffff;
-  color: #0f172a;
-  border-color: rgba(15, 23, 42, 0.16);
-}
-
-/* 精致细滚动条 */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -81,9 +423,179 @@ html.light textarea {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.24);
+  background: var(--scrollbar-thumb);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.45);
+  background: var(--scrollbar-thumb-hover);
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* ============================================================================
+ * Light Mode Compatibility Layer
+ * Harmonizes any legacy dark-slate Tailwind utilities inside untouched subpages
+ * (e.g. DeployPage, AssetsPage, ConfirmDialog, TaskDrawer chrome) while leaving
+ * intentional dark log consoles (.bg-[#070b12]) and xterm terminals untouched.
+ * ============================================================================ */
+
+html.light input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not(.bg-transparent),
+html.light select:not(.bg-transparent),
+html.light textarea:not(.bg-transparent) {
+  background-color: var(--bg-input);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+html.light .bg-slate-950:not(body),
+html.light .bg-slate-950\/70,
+html.light .bg-slate-950\/60,
+html.light .bg-slate-900,
+html.light .bg-slate-900\/80,
+html.light .bg-slate-900\/70,
+html.light .bg-slate-900\/60,
+html.light .bg-slate-900\/50,
+html.light .bg-slate-900\/40,
+html.light .bg-slate-900\/20,
+html.light .bg-slate-800,
+html.light .bg-slate-800\/80,
+html.light .bg-slate-800\/70,
+html.light .bg-slate-800\/60,
+html.light .bg-slate-800\/50,
+html.light .bg-slate-800\/40,
+html.light .bg-slate-700,
+html.light .bg-slate-700\/80 {
+  background-color: var(--bg-elevated);
+}
+
+html.light .bg-\[\#080c14\] {
+  background-color: var(--bg-code);
+  color: var(--text-primary);
+}
+
+html.light .border-slate-800,
+html.light .border-slate-800\/80,
+html.light .border-slate-800\/70,
+html.light .border-slate-800\/60,
+html.light .border-slate-800\/50 {
+  border-color: var(--border-subtle);
+}
+
+html.light .border-slate-700,
+html.light .border-slate-700\/80,
+html.light .border-slate-700\/70 {
+  border-color: var(--border-strong);
+}
+
+html.light .divide-slate-800 > :not([hidden]),
+html.light .divide-slate-800\/60 > :not([hidden]) {
+  border-color: var(--border-subtle);
+}
+
+html.light .hover\:bg-slate-800:hover,
+html.light .hover\:bg-slate-800\/60:hover,
+html.light .hover\:bg-slate-800\/50:hover,
+html.light .hover\:bg-slate-800\/40:hover,
+html.light .hover\:bg-slate-800\/30:hover,
+html.light .hover\:bg-slate-700:hover,
+html.light .hover\:bg-slate-700\/50:hover {
+  background-color: var(--bg-hover);
+}
+
+html.light .hover\:text-slate-100:hover,
+html.light .hover\:text-slate-200:hover {
+  color: var(--text-primary);
+}
+
+/* High-contrast daylight text overrides for legacy dark utilities */
+html.light .text-slate-100,
+html.light .text-slate-200 {
+  color: var(--text-primary);
+}
+
+html.light .text-slate-300 {
+  color: var(--text-secondary);
+}
+
+html.light .text-slate-400 {
+  color: var(--text-muted);
+}
+
+html.light .text-sky-200,
+html.light .text-sky-300,
+html.light .text-sky-400 {
+  color: var(--accent-text);
+}
+
+html.light .text-emerald-200,
+html.light .text-emerald-300,
+html.light .text-emerald-400 {
+  color: var(--status-ok-text);
+}
+
+html.light .text-amber-200,
+html.light .text-amber-300,
+html.light .text-amber-400 {
+  color: var(--status-warn-text);
+}
+
+html.light .text-rose-200,
+html.light .text-rose-300,
+html.light .text-rose-400 {
+  color: var(--status-err-text);
+}
+
+html.light .text-indigo-200,
+html.light .text-indigo-300,
+html.light .text-indigo-400 {
+  color: #3730a3;
+}
+
+html.light .text-violet-200,
+html.light .text-violet-300,
+html.light .text-violet-400 {
+  color: #6d28d9;
+}
+
+html.light .text-fuchsia-200,
+html.light .text-fuchsia-300,
+html.light .text-fuchsia-400 {
+  color: #a21caf;
+}
+
+html.light .text-teal-300,
+html.light .text-teal-400 {
+  color: #0f766e;
+}
+
+/* Preserve legible light-on-dark colors inside intentional dark log consoles */
+html.light .bg-\[\#070b12\] .text-slate-300 {
+  color: #cbd5e1;
+}
+html.light .bg-\[\#070b12\] .text-slate-400 {
+  color: #94a3b8;
+}
+html.light .bg-\[\#070b12\] .text-sky-300 {
+  color: #7dd3fc;
+}
+html.light .bg-\[\#070b12\] .text-emerald-300 {
+  color: #6ee7b7;
+}
+html.light .bg-\[\#070b12\] .text-amber-300 {
+  color: #fcd34d;
+}
+html.light .bg-\[\#070b12\] .text-rose-400 {
+  color: #fb7185;
+}
+
+/* Override legacy Tailwind utility classes on root <body> in index.html */
+html body {
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+}
+
+html body ::selection,
+::selection {
+  background-color: var(--selection-bg);
 }

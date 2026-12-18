@@ -69,7 +69,7 @@ const RAIL_ITEMS: Array<{
 export default function App() {
   const [ready, setReady] = useState(false);
   const [initError, setInitError] = useState<string | null>(null);
-  const [appVersion, setAppVersion] = useState("0.2.0");
+  const [appVersion, setAppVersion] = useState("0.3.0");
 
   const [section, setSection] = useState<MainSection>("spaces");
   const [enteredWorkspace, setEnteredWorkspace] = useState(false);
@@ -306,13 +306,15 @@ export default function App() {
 
   if (initError) {
     return (
-      <div className="flex h-screen items-center justify-center p-6">
-        <div className="surface-card max-w-md rounded-2xl border border-rose-500/40 p-6 text-center space-y-3">
-          <div className="text-base font-semibold text-rose-400">无法连接到 DeployDeck 内核引擎</div>
-          <div className="text-xs text-muted font-mono">{initError}</div>
+      <div className="surface-app flex h-screen items-center justify-center p-6">
+        <div className="surface-card max-w-md rounded-xl border border-[var(--status-err-border)] p-6 text-center space-y-3">
+          <div className="text-sm font-semibold text-[var(--status-err-text)]">
+            无法连接到 DeployDeck 内核引擎
+          </div>
+          <div className="text-xs text-muted font-mono break-all">{initError}</div>
           <button
             onClick={() => window.location.reload()}
-            className="rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-medium text-white cursor-pointer"
+            className="hex-btn-primary px-4 py-1.5"
           >
             重试连接
           </button>
@@ -323,17 +325,17 @@ export default function App() {
 
   if (!ready) {
     return (
-      <div className="flex h-screen items-center justify-center gap-2.5 text-sm text-muted">
-        <Loader2 className="h-5 w-5 animate-spin text-sky-400" />
+      <div className="surface-app flex h-screen items-center justify-center gap-2.5 text-xs text-muted">
+        <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
         正在启动 发布台 · DeployDeck v{appVersion}...
       </div>
     );
   }
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden">
-      {/* HexHub-Style Narrow Left Icon Rail */}
-      <aside className="surface-rail flex w-[74px] shrink-0 flex-col items-center border-r py-3 select-none">
+    <div className="surface-app flex h-screen w-screen overflow-hidden">
+      {/* HexHub-Style Ultra-Sleek Narrow Left Icon Rail (60px) */}
+      <aside className="surface-rail flex w-[60px] shrink-0 flex-col items-center border-r py-3 select-none">
         {/* Brand Emblem */}
         <button
           title={`发布台 · DeployDeck v${appVersion}`}
@@ -341,13 +343,13 @@ export default function App() {
             setSection("spaces");
             setEnteredWorkspace(false);
           }}
-          className="mb-4 flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600 text-white shadow-md transition hover:scale-105 cursor-pointer"
+          className="mb-3.5 flex h-[34px] w-[34px] items-center justify-center rounded-[10px] bg-gradient-to-br from-[#4f6ef7] to-[#3b82f6] text-white shadow-sm transition-opacity hover:opacity-90 cursor-pointer"
         >
-          <Rocket className="h-5 w-5" />
+          <Rocket className="h-[17px] w-[17px]" />
         </button>
 
         {/* Primary Menu Icons */}
-        <nav className="flex flex-1 flex-col items-center gap-2 w-full px-1.5">
+        <nav className="flex flex-1 flex-col items-center gap-1 w-full px-1.5">
           {RAIL_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = section === item.key;
@@ -362,19 +364,19 @@ export default function App() {
                     setSection(item.key);
                   }
                 }}
-                className={`relative flex w-full flex-col items-center justify-center gap-1 rounded-xl py-2.5 text-[10px] font-medium transition cursor-pointer ${
+                className={`relative flex w-full flex-col items-center justify-center gap-1 rounded-[8px] py-2 text-[10px] font-medium transition-colors cursor-pointer ${
                   active
-                    ? "bg-sky-500/15 text-sky-400 shadow-xs"
-                    : "text-muted hover:bg-slate-800/40 hover:text-slate-200"
+                    ? "bg-[var(--bg-active)] text-[var(--accent-text)]"
+                    : "text-muted hover-surface"
                 }`}
               >
                 {active && (
-                  <span className="absolute left-0 top-2.5 bottom-2.5 w-0.5 rounded-r bg-sky-400" />
+                  <span className="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r bg-[var(--accent)]" />
                 )}
-                <Icon className="h-[19px] w-[19px]" />
-                <span className="leading-none">{item.label}</span>
+                <Icon className="h-[17px] w-[17px]" strokeWidth={active ? 2.1 : 1.75} />
+                <span className="leading-none tracking-tight">{item.label}</span>
                 {item.key === "spaces" && runningTasks.length > 0 && (
-                  <span className="absolute right-2 top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-sky-500 px-1 text-[9px] font-bold text-white">
+                  <span className="absolute right-1.5 top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[9px] font-bold text-white">
                     {runningTasks.length}
                   </span>
                 )}
@@ -384,67 +386,79 @@ export default function App() {
         </nav>
 
         {/* Bottom Utility Actions */}
-        <div className="flex flex-col items-center gap-1.5 w-full px-1.5 pt-2 border-t border-slate-800/60">
+        <div className="flex flex-col items-center gap-1 w-full px-1.5 pt-2.5 border-t border-subtle">
           {runningTasks.length > 0 ? (
             <button
               title={`有 ${runningTasks.length} 个任务执行中，点击查看实时日志`}
               onClick={() => setActiveTaskId(runningTasks[0].id)}
-              className="flex w-full flex-col items-center gap-0.5 rounded-xl bg-sky-500/15 py-2 text-[10px] text-sky-400 hover:bg-sky-500/25 cursor-pointer"
+              className="flex w-full flex-col items-center gap-0.5 rounded-[8px] bg-[var(--accent-soft)] py-1.5 text-[10px] font-medium text-[var(--accent-text)] transition-opacity hover:opacity-90 cursor-pointer"
             >
-              <Activity className="h-4 w-4 animate-pulse" />
-              <span>执行中</span>
+              <Activity className="h-3.5 w-3.5 animate-pulse" />
+              <span className="leading-none">执行中</span>
             </button>
           ) : tasks[0] ? (
             <button
               title="查看最近一次发布日志"
               onClick={() => setActiveTaskId(tasks[0].id)}
-              className="flex h-9 w-9 items-center justify-center rounded-xl text-muted hover:bg-slate-800/50 hover:text-slate-200 cursor-pointer"
+              className="hex-btn-icon h-8 w-8"
             >
-              <ScrollText className="h-4 w-4" />
+              <ScrollText className="h-[15px] w-[15px]" />
             </button>
           ) : null}
 
           <button
             title="快捷命令面板 (⌘K)"
             onClick={() => setPaletteOpen(true)}
-            className="flex h-9 w-9 items-center justify-center rounded-xl text-muted hover:bg-slate-800/50 hover:text-slate-200 cursor-pointer"
+            className="hex-btn-icon h-8 w-8"
           >
-            <Command className="h-4 w-4" />
+            <Command className="h-[15px] w-[15px]" />
           </button>
 
           <button
-            title={isDark ? "切换浅色主题" : "切换深色主题"}
+            title={isDark ? "切换浅色模式 (Daylight)" : "切换深色模式 (Obsidian)"}
             onClick={toggleQuickTheme}
-            className="flex h-9 w-9 items-center justify-center rounded-xl text-muted hover:bg-slate-800/50 hover:text-slate-200 cursor-pointer"
+            className="hex-btn-icon h-8 w-8"
           >
-            {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            {isDark ? (
+              <Sun className="h-[15px] w-[15px]" />
+            ) : (
+              <Moon className="h-[15px] w-[15px]" />
+            )}
           </button>
 
           <button
             title="软件设置与自动更新"
             onClick={() => setSection("settings")}
-            className={`relative flex w-full flex-col items-center justify-center gap-1 rounded-xl py-2 text-[10px] font-medium transition cursor-pointer ${
+            className={`relative flex w-full flex-col items-center justify-center gap-1 rounded-[8px] py-2 text-[10px] font-medium transition-colors cursor-pointer ${
               section === "settings"
-                ? "bg-sky-500/15 text-sky-400"
-                : "text-muted hover:bg-slate-800/40 hover:text-slate-200"
+                ? "bg-[var(--bg-active)] text-[var(--accent-text)]"
+                : "text-muted hover-surface"
             }`}
           >
-            <Settings className="h-[18px] w-[18px]" />
+            {section === "settings" && (
+              <span className="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r bg-[var(--accent)]" />
+            )}
+            <Settings className="h-[16px] w-[16px]" strokeWidth={section === "settings" ? 2.1 : 1.75} />
             <span className="leading-none">设置</span>
             {updateBanner?.available && (
               <span
                 title={`发现新版本 v${updateBanner.version}`}
-                className="absolute right-2.5 top-1.5 h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-slate-950"
+                className="absolute right-2 top-1.5 h-2 w-2 rounded-full bg-[var(--status-ok)] ring-2 ring-[var(--bg-rail)]"
               />
             )}
           </button>
 
-          <div className="pt-0.5 font-mono text-[9px] text-muted opacity-70">v{appVersion}</div>
+          <div
+            title={`v${appVersion}`}
+            className="max-w-full truncate px-1 pt-0.5 font-mono text-[9px] text-muted opacity-65"
+          >
+            v{appVersion}
+          </div>
         </div>
       </aside>
 
       {/* Main Content Workspace */}
-      <main className="relative flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">
+      <main className="surface-app relative flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">
         {/* Section 1: 发布空间 -> 发布中心 */}
         <div
           className={
@@ -507,7 +521,7 @@ export default function App() {
 
         {/* Section 4: 软件设置 */}
         {section === "settings" && (
-          <div className="flex-1 overflow-auto p-6">
+          <div className="flex-1 overflow-auto px-6 py-5">
             <SettingsPage
               settings={settings}
               onSettingsChanged={(next) => {
@@ -558,13 +572,18 @@ export default function App() {
 
       {toast && (
         <div
-          className={`fixed bottom-5 right-5 z-50 rounded-xl border px-4 py-2.5 text-xs font-medium shadow-2xl ${
+          className={`surface-popover fixed bottom-4 right-4 z-50 flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium ${
             toast.type === "err"
-              ? "border-rose-500/50 bg-rose-950/95 text-rose-200"
-              : "border-emerald-500/50 bg-slate-900/95 text-emerald-300"
+              ? "border-[var(--status-err-border)] text-[var(--status-err-text)]"
+              : "border-[var(--status-ok-border)] text-primary"
           }`}
         >
-          {toast.msg}
+          <span
+            className={`h-2 w-2 shrink-0 rounded-full ${
+              toast.type === "err" ? "bg-[var(--status-err)]" : "bg-[var(--status-ok)]"
+            }`}
+          />
+          <span>{toast.msg}</span>
         </div>
       )}
     </div>

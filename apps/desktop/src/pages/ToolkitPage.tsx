@@ -425,17 +425,17 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
 
   return (
     <div className="flex h-full overflow-hidden">
-      {/* Left Tool Sub-Sidebar */}
-      <aside className="surface-panel flex w-60 shrink-0 flex-col border-r">
-        <div className="border-b border-slate-800/70 px-4 py-3.5">
+      {/* Left Tool Sub-Sidebar (HexHub sidebar surface) */}
+      <aside className="surface-sidebar flex w-[236px] shrink-0 flex-col border-r">
+        <div className="border-b border-subtle px-3.5 py-3">
           <div className="flex items-center gap-2">
-            <Wrench className="h-4.5 w-4.5 text-sky-400" />
-            <h1 className="text-sm font-bold">工具集</h1>
+            <Wrench className="h-4 w-4 text-accent" />
+            <h1 className="text-[13px] font-semibold tracking-tight text-primary">工具集</h1>
           </div>
           <p className="mt-0.5 text-[11px] text-muted">局域网互传与开发运维效率小工具</p>
         </div>
 
-        <nav className="flex-1 space-y-1 p-2.5 overflow-auto">
+        <nav className="flex-1 space-y-1 p-2 overflow-auto">
           {TOOL_MENU.map((item) => {
             const Icon = item.icon;
             const active = activeTool === item.key;
@@ -443,30 +443,30 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
               <button
                 key={item.key}
                 onClick={() => setActiveTool(item.key)}
-                className={`flex w-full items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition cursor-pointer ${
+                className={`flex w-full items-start gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors cursor-pointer ${
                   active
-                    ? "border-sky-500/40 bg-sky-500/15 text-sky-300"
-                    : "border-transparent text-muted hover:bg-slate-800/40 hover:text-slate-100"
+                    ? "border-[var(--accent-border)] bg-[var(--bg-active)] text-primary"
+                    : "border-transparent text-secondary hover-surface"
                 }`}
               >
-                <Icon className="mt-0.5 h-4 w-4 shrink-0" />
+                <Icon
+                  className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+                    active ? "text-accent" : "text-muted"
+                  }`}
+                />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-1">
-                    <span className="text-xs font-semibold truncate">{item.title}</span>
+                    <span className="text-xs font-medium truncate">{item.title}</span>
                     {item.key === "transfer" && transfer?.running ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-medium text-emerald-300">
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      <span className="hex-badge hex-badge-ok">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-ok)] animate-pulse" />
                         运行中
                       </span>
                     ) : (
-                      item.badge && (
-                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-mono text-muted">
-                          {item.badge}
-                        </span>
-                      )
+                      item.badge && <span className="hex-badge font-mono">{item.badge}</span>
                     )}
                   </div>
-                  <div className="mt-0.5 text-[10px] opacity-75 line-clamp-1">{item.subtitle}</div>
+                  <div className="mt-0.5 text-[10px] text-muted line-clamp-1">{item.subtitle}</div>
                 </div>
               </button>
             );
@@ -475,37 +475,35 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
       </aside>
 
       {/* Right Active Tool Panel */}
-      <div className="flex-1 overflow-auto p-6">
+      <div className="flex-1 overflow-auto p-5">
         {/* ==================== 1. LAN FILE TRANSFER ==================== */}
         {activeTool === "transfer" && (
-          <div className="mx-auto max-w-5xl space-y-5">
+          <div className="mx-auto max-w-5xl space-y-4">
             {/* Control Header Card */}
-            <div className="surface-card rounded-2xl border p-5 space-y-4">
+            <div className="surface-card rounded-lg border p-4 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <div
-                    className={`flex h-10 w-10 items-center justify-center rounded-xl border ${
+                    className={`flex h-9 w-9 items-center justify-center rounded-lg border ${
                       transfer?.running
-                        ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-400"
-                        : "border-sky-500/30 bg-sky-500/10 text-sky-400"
+                        ? "border-[var(--status-ok-border)] bg-[var(--status-ok-soft)] text-[var(--status-ok-text)]"
+                        : "border-[var(--accent-border)] bg-[var(--accent-soft)] text-accent"
                     }`}
                   >
-                    <Radio className={`h-5 w-5 ${transfer?.running ? "animate-pulse" : ""}`} />
+                    <Radio className={`h-4 w-4 ${transfer?.running ? "animate-pulse" : ""}`} />
                   </div>
                   <div>
                     <div className="flex items-center gap-2">
-                      <h2 className="text-base font-bold">本地局域网文件互传</h2>
+                      <h2 className="text-sm font-semibold text-primary">本地局域网文件互传</h2>
                       <span
-                        className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                          transfer?.running
-                            ? "bg-emerald-500/20 text-emerald-300"
-                            : "bg-slate-800 text-muted"
+                        className={`hex-badge ${
+                          transfer?.running ? "hex-badge-ok" : ""
                         }`}
                       >
                         {transfer?.running ? `已启动 · :${transfer.port}` : "未启动"}
                       </span>
                     </div>
-                    <p className="mt-0.5 text-xs text-muted">
+                    <p className="mt-0.5 text-[11px] text-muted">
                       纯本地内网直连，支持大文件流式收发与文本速传；手机/另一台电脑扫码或打开浏览器即可免装 App 互传。
                     </p>
                   </div>
@@ -516,27 +514,27 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                     <button
                       onClick={() => loadTransferStatus(false)}
                       title="刷新收发列表"
-                      className="rounded-lg border border-slate-700 p-2 text-muted hover:bg-slate-800 hover:text-slate-100 cursor-pointer"
+                      className="hex-btn-ghost p-2"
                     >
-                      <RefreshCw className="h-4 w-4" />
+                      <RefreshCw className="h-3.5 w-3.5" />
                     </button>
                   )}
                   <button
                     disabled={togglingTransfer}
                     onClick={handleToggleTransfer}
-                    className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white shadow-sm cursor-pointer disabled:opacity-50 ${
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90 cursor-pointer disabled:opacity-50 ${
                       transfer?.running
-                        ? "bg-rose-600 hover:bg-rose-500"
-                        : "bg-emerald-600 hover:bg-emerald-500"
+                        ? "bg-[var(--status-err)]"
+                        : "bg-[var(--status-ok)]"
                     }`}
                   >
                     {transfer?.running ? (
                       <>
-                        <Square className="h-3.5 w-3.5 fill-current" /> 停止互传服务
+                        <Square className="h-3 w-3 fill-current" /> 停止互传服务
                       </>
                     ) : (
                       <>
-                        <Play className="h-3.5 w-3.5 fill-current" /> 启动局域网互传
+                        <Play className="h-3 w-3 fill-current" /> 启动局域网互传
                       </>
                     )}
                   </button>
@@ -544,7 +542,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
               </div>
 
               {/* Config Row */}
-              <div className="grid grid-cols-1 gap-3 border-t border-slate-800/70 pt-4 text-xs md:grid-cols-12">
+              <div className="grid grid-cols-1 gap-3 border-t border-subtle pt-3.5 text-xs md:grid-cols-12">
                 <div className="md:col-span-2">
                   <label className="mb-1 block text-[11px] text-muted">监听端口</label>
                   <input
@@ -552,7 +550,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                     disabled={Boolean(transfer?.running)}
                     value={portInput}
                     onChange={(e) => setPortInput(Number(e.target.value) || 19830)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono disabled:opacity-60"
+                    className="hex-input w-full font-mono"
                   />
                 </div>
                 <div className="md:col-span-7">
@@ -565,7 +563,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                       value={receiveDir}
                       onChange={(e) => setReceiveDir(e.target.value)}
                       placeholder="~/Downloads/DeployDeck-Transfer"
-                      className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono disabled:opacity-60"
+                      className="hex-input flex-1 font-mono"
                     />
                     <button
                       disabled={Boolean(transfer?.running)}
@@ -573,14 +571,14 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                         const dir = await pickDirectory("选择文件接收保存目录");
                         if (dir) setReceiveDir(dir);
                       }}
-                      className="rounded-lg border border-slate-700 px-2.5 py-1.5 hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                      className="hex-btn-ghost px-2.5"
                     >
                       <FolderOpen className="h-3.5 w-3.5" />
                     </button>
                     {receiveDir && (
                       <button
                         onClick={() => revealPathInOs(receiveDir)}
-                        className="shrink-0 rounded-lg border border-slate-700 px-2.5 py-1.5 text-[11px] hover:bg-slate-800 cursor-pointer"
+                        className="hex-btn-ghost shrink-0 px-2.5 text-[11px]"
                       >
                         打开目录
                       </button>
@@ -588,14 +586,14 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                   </div>
                 </div>
                 <div className="md:col-span-3 flex items-end pb-1.5">
-                  <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
+                  <label className="inline-flex items-center gap-2 text-xs text-secondary cursor-pointer">
                     <input
                       type="checkbox"
                       disabled={Boolean(transfer?.running)}
                       checked={requirePin}
                       onChange={(e) => setRequirePin(e.target.checked)}
                     />
-                    <ShieldCheck className="h-3.5 w-3.5 text-sky-400" />
+                    <ShieldCheck className="h-3.5 w-3.5 text-accent" />
                     启用 6 位动态访问 PIN
                   </label>
                 </div>
@@ -604,34 +602,34 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
 
             {/* Active Connection & QR Code Banner */}
             {transfer?.running && (
-              <div className="surface-card rounded-2xl border border-emerald-500/40 bg-emerald-500/5 p-5">
-                <div className="flex flex-col gap-5 md:flex-row md:items-center">
+              <div className="surface-card rounded-lg border border-[var(--status-ok-border)] bg-[var(--status-ok-soft)] p-4">
+                <div className="flex flex-col gap-4 md:flex-row md:items-center">
                   {/* Offline QR Code */}
-                  <div className="flex shrink-0 flex-col items-center gap-2 rounded-2xl bg-white p-3 shadow-md">
+                  <div className="flex shrink-0 flex-col items-center gap-1.5 rounded-lg border border-subtle bg-white p-2.5 shadow-xs">
                     {qrDataUrl ? (
                       <img
                         src={qrDataUrl}
                         alt="LAN Transfer QR Code"
-                        className="h-40 w-40 rounded-lg"
+                        className="h-36 w-36 rounded"
                       />
                     ) : (
-                      <div className="flex h-40 w-40 items-center justify-center text-slate-400">
-                        <QrCode className="h-10 w-10" />
+                      <div className="flex h-36 w-36 items-center justify-center text-muted">
+                        <QrCode className="h-9 w-9" />
                       </div>
                     )}
-                    <span className="text-[11px] font-medium text-slate-700">
+                    <span className="text-[10px] font-medium text-[#334155]">
                       手机微信/相机扫码直连
                     </span>
                   </div>
 
                   {/* URLs & PIN */}
-                  <div className="flex-1 min-w-0 space-y-3 text-xs">
+                  <div className="flex-1 min-w-0 space-y-2.5 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold text-emerald-300">
+                      <span className="text-[13px] font-semibold text-[var(--status-ok-text)]">
                         局域网访问入口已就绪
                       </span>
                       {transfer.require_pin && (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 font-mono text-xs font-bold text-amber-300">
+                        <span className="hex-badge hex-badge-warn font-mono text-[11px] font-semibold">
                           PIN: {transfer.pin}
                         </span>
                       )}
@@ -644,10 +642,10 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                           <button
                             key={u}
                             onClick={() => setSelectedUrlIdx(i)}
-                            className={`rounded-md border px-2 py-0.5 font-mono text-[11px] cursor-pointer ${
+                            className={`rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors cursor-pointer ${
                               i === selectedUrlIdx
-                                ? "border-emerald-500 bg-emerald-500/20 text-emerald-200"
-                                : "border-slate-700 text-muted hover:text-slate-200"
+                                ? "border-[var(--status-ok-border)] bg-[var(--status-ok-soft)] text-[var(--status-ok-text)] font-medium"
+                                : "border-strong text-muted hover-surface"
                             }`}
                           >
                             {u.replace(/^http:\/\//, "")}
@@ -657,12 +655,12 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                     )}
 
                     <div className="flex flex-wrap items-center gap-2">
-                      <code className="flex-1 min-w-0 truncate rounded-xl border border-slate-700/80 bg-slate-950/60 px-3 py-2 font-mono text-xs text-sky-300">
+                      <code className="surface-code flex-1 min-w-0 truncate rounded-md border px-3 py-1.5 font-mono text-xs text-accent">
                         {activeShareUrl}
                       </code>
                       <button
                         onClick={() => doCopy(activeShareUrl, "lan-url", "已复制互传访问链接")}
-                        className="inline-flex items-center gap-1 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-sky-500 cursor-pointer"
+                        className="hex-btn-primary px-3 py-1.5"
                       >
                         {copiedId === "lan-url" ? (
                           <Check className="h-3.5 w-3.5" />
@@ -682,40 +680,40 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
             )}
 
             {/* Two Columns: Send (Shared) & Receive */}
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               {/* Shared Files (Computer -> Others) */}
-              <div className="surface-card rounded-2xl border p-4 space-y-3">
+              <div className="surface-card rounded-lg border p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Upload className="h-4 w-4 text-sky-400" />
-                    <span className="text-xs font-semibold">
+                    <Upload className="h-4 w-4 text-accent" />
+                    <span className="text-xs font-semibold text-primary">
                       本机共享文件 ({transfer?.shared_files.length || 0})
                     </span>
                   </div>
                   <button
                     onClick={handlePickShareFiles}
-                    className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 cursor-pointer"
+                    className="hex-btn-primary px-2.5 py-1 text-[11px]"
                   >
                     <Plus className="h-3.5 w-3.5" /> 选择文件共享
                   </button>
                 </div>
 
                 {!transfer?.shared_files.length ? (
-                  <div className="rounded-xl border border-dashed border-slate-700/80 p-8 text-center text-xs text-muted space-y-2">
+                  <div className="rounded-lg border border-dashed border-strong p-7 text-center text-xs text-muted space-y-1.5">
                     <div>暂未添加共享文件</div>
                     <div className="text-[11px]">
                       点击「选择文件共享」添加任意安装包、文档、照片，其他设备在网页端即可高速下载。
                     </div>
                   </div>
                 ) : (
-                  <div className="space-y-2 max-h-72 overflow-auto pr-1">
+                  <div className="space-y-1.5 max-h-72 overflow-auto pr-1">
                     {transfer.shared_files.map((f) => (
                       <div
                         key={f.id}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-slate-800/80 bg-slate-900/40 px-3 py-2.5 text-xs"
+                        className="surface-elevated flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="font-medium truncate" title={f.local_path}>
+                          <div className="font-medium text-primary truncate" title={f.local_path}>
                             {f.name}
                           </div>
                           <div className="mt-0.5 flex items-center gap-2 text-[10px] text-muted">
@@ -733,7 +731,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                               onToast(e.message, "err");
                             }
                           }}
-                          className="rounded-md p-1.5 text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+                          className="rounded-md p-1.5 text-[var(--status-err-text)] hover:bg-[var(--status-err-soft)] cursor-pointer"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -744,18 +742,18 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
               </div>
 
               {/* Received Files (Others -> Computer) */}
-              <div className="surface-card rounded-2xl border p-4 space-y-3">
+              <div className="surface-card rounded-lg border p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Download className="h-4 w-4 text-emerald-400" />
-                    <span className="text-xs font-semibold">
+                    <Download className="h-4 w-4 text-[var(--status-ok)]" />
+                    <span className="text-xs font-semibold text-primary">
                       已接收文件 ({transfer?.received_files.length || 0})
                     </span>
                   </div>
                   {transfer?.receive_dir && (
                     <button
                       onClick={() => revealPathInOs(transfer.receive_dir)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs hover:bg-slate-800 cursor-pointer"
+                      className="hex-btn-ghost px-2.5 py-1 text-[11px]"
                     >
                       <FolderOpen className="h-3.5 w-3.5" /> 打开接收目录
                     </button>
@@ -763,21 +761,21 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                 </div>
 
                 {!transfer?.received_files.length ? (
-                  <div className="rounded-xl border border-dashed border-slate-700/80 p-8 text-center text-xs text-muted space-y-2">
+                  <div className="rounded-lg border border-dashed border-strong p-7 text-center text-xs text-muted space-y-1.5">
                     <div>等待其他设备上传文件...</div>
                     <div className="text-[11px]">
                       手机或同事在浏览器上传的文件会实时出现在这里，并自动保存到本地接收目录。
                     </div>
                   </div>
                 ) : (
-                  <div className="space-y-2 max-h-72 overflow-auto pr-1">
+                  <div className="space-y-1.5 max-h-72 overflow-auto pr-1">
                     {transfer.received_files.map((f) => (
                       <div
                         key={f.id}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-slate-800/80 bg-slate-900/40 px-3 py-2.5 text-xs"
+                        className="surface-elevated flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="font-medium truncate" title={f.saved_path}>
+                          <div className="font-medium text-primary truncate" title={f.saved_path}>
                             {f.name}
                           </div>
                           <div className="mt-0.5 flex items-center gap-2 text-[10px] text-muted">
@@ -790,7 +788,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                           <button
                             title="在访达/资源管理器中定位"
                             onClick={() => revealPathInOs(f.saved_path)}
-                            className="rounded-md p-1.5 text-sky-400 hover:bg-sky-500/15 cursor-pointer"
+                            className="rounded-md p-1.5 text-accent hover:bg-[var(--accent-soft)] cursor-pointer"
                           >
                             <FolderOpen className="h-3.5 w-3.5" />
                           </button>
@@ -803,7 +801,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                                 onToast(e.message, "err");
                               }
                             }}
-                            className="rounded-md p-1.5 text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+                            className="rounded-md p-1.5 text-[var(--status-err-text)] hover:bg-[var(--status-err-soft)] cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -816,9 +814,9 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
             </div>
 
             {/* Bidirectional LAN Text / Link Clips */}
-            <div className="surface-card rounded-2xl border p-4 space-y-3">
-              <div className="flex items-center gap-2 text-xs font-semibold">
-                <MessageSquareText className="h-4 w-4 text-violet-400" />
+            <div className="surface-card rounded-lg border p-4 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-semibold text-primary">
+                <MessageSquareText className="h-4 w-4 text-accent" />
                 局域网双向文本 / 链接速传（手机电脑互通剪贴板）
               </div>
               <div className="flex gap-2">
@@ -832,12 +830,9 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                     }
                   }}
                   placeholder="粘贴链接、验证码、SSH 命令或任意文本，回车立即同步到所有已连接设备..."
-                  className="flex-1 rounded-xl border border-slate-700 bg-slate-900/80 px-3 py-2 text-xs outline-none focus:border-sky-500"
+                  className="hex-input flex-1 py-1.5"
                 />
-                <button
-                  onClick={handleSendClip}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-medium text-white hover:bg-violet-500 cursor-pointer"
-                >
+                <button onClick={handleSendClip} className="hex-btn-primary px-3.5">
                   <Send className="h-3.5 w-3.5" /> 发送
                 </button>
               </div>
@@ -847,20 +842,20 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                   {transfer.text_clips.map((c) => (
                     <div
                       key={c.id}
-                      className="flex items-start justify-between gap-3 rounded-xl border border-slate-800/80 bg-slate-900/40 px-3 py-2 text-xs"
+                      className="surface-elevated flex items-start justify-between gap-3 rounded-md border px-3 py-2 text-xs"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="text-[10px] text-muted mb-0.5">
                           {c.sender} · {new Date(c.created_at).toLocaleTimeString()}
                         </div>
-                        <div className="whitespace-pre-wrap break-all font-mono text-xs">
+                        <div className="whitespace-pre-wrap break-all font-mono text-xs text-primary">
                           {c.text}
                         </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           onClick={() => doCopy(c.text, c.id)}
-                          className="rounded-md p-1.5 text-sky-400 hover:bg-sky-500/15 cursor-pointer"
+                          className="rounded-md p-1.5 text-accent hover:bg-[var(--accent-soft)] cursor-pointer"
                         >
                           {copiedId === c.id ? (
                             <Check className="h-3.5 w-3.5" />
@@ -876,7 +871,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                               onToast(e.message, "err");
                             }
                           }}
-                          className="rounded-md p-1.5 text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+                          className="rounded-md p-1.5 text-[var(--status-err-text)] hover:bg-[var(--status-err-soft)] cursor-pointer"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -892,35 +887,23 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
         {/* ==================== 2. CONFIG CONVERTER ==================== */}
         {activeTool === "config" && (
           <div className="mx-auto max-w-5xl space-y-4">
-            <div className="surface-card rounded-2xl border p-5 space-y-4">
+            <div className="surface-card rounded-lg border p-4 space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-sm font-bold">
-                  <FileJson2 className="h-4.5 w-4.5 text-sky-400" />
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-primary">
+                  <FileJson2 className="h-4 w-4 text-accent" />
                   配置格式校验与互转（JSON / Properties / .env）
                 </div>
-                <div className="flex flex-wrap gap-2 text-xs">
-                  <button
-                    onClick={() => formatJson(2)}
-                    className="rounded-lg bg-sky-600 px-3 py-1.5 text-white hover:bg-sky-500 cursor-pointer"
-                  >
+                <div className="flex flex-wrap gap-1.5 text-xs">
+                  <button onClick={() => formatJson(2)} className="hex-btn-primary py-1">
                     格式化 JSON
                   </button>
-                  <button
-                    onClick={() => formatJson(0)}
-                    className="rounded-lg border border-slate-700 px-3 py-1.5 hover:bg-slate-800 cursor-pointer"
-                  >
+                  <button onClick={() => formatJson(0)} className="hex-btn-ghost py-1">
                     压缩 JSON
                   </button>
-                  <button
-                    onClick={jsonToProperties}
-                    className="rounded-lg border border-slate-700 px-3 py-1.5 hover:bg-slate-800 cursor-pointer"
-                  >
+                  <button onClick={jsonToProperties} className="hex-btn-ghost py-1">
                     JSON → Properties
                   </button>
-                  <button
-                    onClick={propertiesToJson}
-                    className="rounded-lg border border-slate-700 px-3 py-1.5 hover:bg-slate-800 cursor-pointer"
-                  >
+                  <button onClick={propertiesToJson} className="hex-btn-ghost py-1">
                     Properties / .env → JSON
                   </button>
                   {cfgOutput && (
@@ -930,13 +913,13 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                           setCfgInput(cfgOutput);
                           setCfgOutput("");
                         }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 hover:bg-slate-800 cursor-pointer"
+                        className="hex-btn-ghost py-1"
                       >
                         <ArrowLeftRight className="h-3.5 w-3.5" /> 交换
                       </button>
                       <button
                         onClick={() => doCopy(cfgOutput, "cfg-out")}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 hover:bg-slate-800 cursor-pointer"
+                        className="hex-btn-ghost py-1"
                       >
                         <Copy className="h-3.5 w-3.5" /> 复制结果
                       </button>
@@ -946,12 +929,12 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
               </div>
 
               {cfgErr && (
-                <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                <div className="rounded-md border border-[var(--status-err-border)] bg-[var(--status-err-soft)] px-3 py-2 text-xs text-[var(--status-err-text)]">
                   {cfgErr}
                 </div>
               )}
 
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
                 <div className="space-y-1">
                   <div className="text-[11px] text-muted">输入内容</div>
                   <textarea
@@ -959,7 +942,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                     value={cfgInput}
                     onChange={(e) => setCfgInput(e.target.value)}
                     spellCheck={false}
-                    className="w-full rounded-xl border border-slate-700 bg-[#080c14] p-3.5 font-mono text-xs text-slate-200 outline-none focus:border-sky-500"
+                    className="surface-code w-full rounded-md border p-3 font-mono text-xs outline-none focus:border-[var(--accent)]"
                   />
                 </div>
                 <div className="space-y-1">
@@ -970,7 +953,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                     value={cfgOutput}
                     spellCheck={false}
                     placeholder="点击上方按钮执行转换..."
-                    className="w-full rounded-xl border border-slate-800 bg-[#080c14] p-3.5 font-mono text-xs text-emerald-300 outline-none"
+                    className="surface-code w-full rounded-md border p-3 font-mono text-xs text-[var(--status-ok-text)] outline-none"
                   />
                 </div>
               </div>
@@ -980,12 +963,12 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
 
         {/* ==================== 3. CODEC & SECRETS ==================== */}
         {activeTool === "codec" && (
-          <div className="mx-auto max-w-5xl space-y-5">
+          <div className="mx-auto max-w-5xl space-y-4">
             {/* Base64 / URL / Hash */}
-            <div className="surface-card rounded-2xl border p-5 space-y-3">
+            <div className="surface-card rounded-lg border p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-sm font-bold">
-                  <Binary className="h-4.5 w-4.5 text-sky-400" />
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-primary">
+                  <Binary className="h-4 w-4 text-accent" />
                   Base64 / URL 编解码与摘要哈希
                 </div>
                 <div className="flex flex-wrap gap-1.5 text-xs">
@@ -998,7 +981,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                         setCodecErr(e.message);
                       }
                     }}
-                    className="rounded-lg bg-sky-600 px-2.5 py-1 text-white hover:bg-sky-500 cursor-pointer"
+                    className="hex-btn-primary py-1 text-[11px]"
                   >
                     Base64 编码
                   </button>
@@ -1011,7 +994,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                         setCodecErr(`Base64 解码失败: ${e.message}`);
                       }
                     }}
-                    className="rounded-lg border border-slate-700 px-2.5 py-1 hover:bg-slate-800 cursor-pointer"
+                    className="hex-btn-ghost py-1 text-[11px]"
                   >
                     Base64 解码
                   </button>
@@ -1020,7 +1003,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                       setCodecOutput(encodeURIComponent(codecInput));
                       setCodecErr("");
                     }}
-                    className="rounded-lg border border-slate-700 px-2.5 py-1 hover:bg-slate-800 cursor-pointer"
+                    className="hex-btn-ghost py-1 text-[11px]"
                   >
                     URL 编码
                   </button>
@@ -1033,7 +1016,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                         setCodecErr(`URL 解码失败: ${e.message}`);
                       }
                     }}
-                    className="rounded-lg border border-slate-700 px-2.5 py-1 hover:bg-slate-800 cursor-pointer"
+                    className="hex-btn-ghost py-1 text-[11px]"
                   >
                     URL 解码
                   </button>
@@ -1042,7 +1025,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                       setCodecOutput(await digestHex("SHA-256", codecInput));
                       setCodecErr("");
                     }}
-                    className="rounded-lg border border-slate-700 px-2.5 py-1 hover:bg-slate-800 cursor-pointer"
+                    className="hex-btn-ghost py-1 text-[11px]"
                   >
                     SHA-256
                   </button>
@@ -1051,7 +1034,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                       setCodecOutput(await digestHex("SHA-512", codecInput));
                       setCodecErr("");
                     }}
-                    className="rounded-lg border border-slate-700 px-2.5 py-1 hover:bg-slate-800 cursor-pointer"
+                    className="hex-btn-ghost py-1 text-[11px]"
                   >
                     SHA-512
                   </button>
@@ -1059,7 +1042,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
               </div>
 
               {codecErr && (
-                <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-300">
+                <div className="rounded-md border border-[var(--status-err-border)] bg-[var(--status-err-soft)] px-3 py-1.5 text-xs text-[var(--status-err-text)]">
                   {codecErr}
                 </div>
               )}
@@ -1070,7 +1053,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                   value={codecInput}
                   onChange={(e) => setCodecInput(e.target.value)}
                   placeholder="输入待编码 / 解码 / 哈希的文本..."
-                  className="w-full rounded-xl border border-slate-700 bg-[#080c14] p-3 font-mono text-xs text-slate-200 outline-none focus:border-sky-500"
+                  className="surface-code w-full rounded-md border p-3 font-mono text-xs outline-none focus:border-[var(--accent)]"
                 />
                 <div className="relative">
                   <textarea
@@ -1078,12 +1061,12 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                     readOnly
                     value={codecOutput}
                     placeholder="结果输出..."
-                    className="w-full rounded-xl border border-slate-800 bg-[#080c14] p-3 font-mono text-xs text-emerald-300 outline-none"
+                    className="surface-code w-full rounded-md border p-3 font-mono text-xs text-[var(--status-ok-text)] outline-none"
                   />
                   {codecOutput && (
                     <button
                       onClick={() => doCopy(codecOutput, "codec-out")}
-                      className="absolute right-2.5 top-2.5 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] hover:bg-slate-800 cursor-pointer"
+                      className="hex-btn-ghost surface-card absolute right-2 top-2 px-2 py-0.5 text-[11px]"
                     >
                       复制
                     </button>
@@ -1093,17 +1076,17 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
             </div>
 
             {/* Password / Token Generator + JWT Parser */}
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               {/* Random Secret Generator */}
-              <div className="surface-card rounded-2xl border p-5 space-y-3 text-xs">
+              <div className="surface-card rounded-lg border p-4 space-y-3 text-xs">
                 <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-2 text-sm font-bold">
-                    <KeyRound className="h-4 w-4 text-amber-400" />
+                  <span className="flex items-center gap-2 text-[13px] font-semibold text-primary">
+                    <KeyRound className="h-4 w-4 text-[var(--status-warn)]" />
                     随机强密码 / Token / UUID 生成
                   </span>
                   <button
                     onClick={() => setGeneratedSecret(crypto.randomUUID())}
-                    className="rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] hover:bg-slate-800 cursor-pointer"
+                    className="hex-btn-ghost px-2.5 py-1 text-[11px]"
                   >
                     生成 UUID v4
                   </button>
@@ -1124,7 +1107,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                       }}
                     />
                   </div>
-                  <div className="inline-flex rounded-lg border border-slate-700 p-0.5 text-[11px]">
+                  <div className="surface-elevated inline-flex rounded-md border p-0.5 text-[11px]">
                     {(
                       [
                         { id: "strong", label: "强密码" },
@@ -1138,8 +1121,10 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                           setSecretMode(m.id);
                           setGeneratedSecret(generateSecret(secretLen, m.id));
                         }}
-                        className={`rounded-md px-2 py-0.5 cursor-pointer ${
-                          secretMode === m.id ? "bg-sky-600 text-white" : "text-muted"
+                        className={`rounded px-2 py-0.5 transition-colors cursor-pointer ${
+                          secretMode === m.id
+                            ? "bg-[var(--accent)] text-white font-medium"
+                            : "text-muted hover:text-primary"
                         }`}
                       >
                         {m.label}
@@ -1149,19 +1134,19 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <code className="flex-1 truncate rounded-xl border border-slate-700 bg-[#080c14] px-3 py-2.5 font-mono text-xs text-amber-300">
+                  <code className="surface-code flex-1 truncate rounded-md border px-3 py-2 font-mono text-xs text-[var(--status-warn-text)]">
                     {generatedSecret}
                   </code>
                   <button
                     onClick={() => setGeneratedSecret(generateSecret(secretLen, secretMode))}
-                    className="rounded-xl border border-slate-700 p-2.5 hover:bg-slate-800 cursor-pointer"
+                    className="hex-btn-ghost p-2"
                     title="重新生成"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
                   </button>
                   <button
                     onClick={() => doCopy(generatedSecret, "gen-secret")}
-                    className="rounded-xl bg-sky-600 px-3 py-2.5 text-white hover:bg-sky-500 cursor-pointer"
+                    className="hex-btn-primary px-3 py-2"
                   >
                     复制
                   </button>
@@ -1169,32 +1154,32 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
               </div>
 
               {/* JWT Inspector */}
-              <div className="surface-card rounded-2xl border p-5 space-y-3 text-xs">
-                <div className="text-sm font-bold">JWT Token 本地离线解析</div>
+              <div className="surface-card rounded-lg border p-4 space-y-3 text-xs">
+                <div className="text-[13px] font-semibold text-primary">JWT Token 本地离线解析</div>
                 <textarea
                   rows={3}
                   value={jwtInput}
                   onChange={(e) => setJwtInput(e.target.value)}
                   placeholder="粘贴 eyJhbGciOi...（纯本地解码，不上传网络）"
-                  className="w-full rounded-xl border border-slate-700 bg-[#080c14] p-2.5 font-mono text-xs outline-none focus:border-sky-500"
+                  className="surface-code w-full rounded-md border p-2.5 font-mono text-xs outline-none focus:border-[var(--accent)]"
                 />
                 {jwtParsed && "error" in jwtParsed ? (
-                  <div className="text-rose-400">{jwtParsed.error}</div>
+                  <div className="text-[var(--status-err-text)]">{jwtParsed.error}</div>
                 ) : jwtParsed ? (
                   <div className="space-y-2">
                     {jwtParsed.exp && (
                       <div
-                        className={`rounded-lg px-2.5 py-1 text-[11px] font-medium ${
+                        className={`rounded-md border px-2.5 py-1 text-[11px] font-medium ${
                           jwtParsed.expired
-                            ? "bg-rose-500/15 text-rose-300"
-                            : "bg-emerald-500/15 text-emerald-300"
+                            ? "border-[var(--status-err-border)] bg-[var(--status-err-soft)] text-[var(--status-err-text)]"
+                            : "border-[var(--status-ok-border)] bg-[var(--status-ok-soft)] text-[var(--status-ok-text)]"
                         }`}
                       >
                         过期时间：{jwtParsed.exp.toLocaleString()}（
                         {jwtParsed.expired ? "已过期" : "有效中"}）
                       </div>
                     )}
-                    <pre className="max-h-40 overflow-auto rounded-xl bg-[#080c14] p-3 font-mono text-[11px] text-sky-300">
+                    <pre className="surface-code max-h-40 overflow-auto rounded-md border p-3 font-mono text-[11px] text-accent">
                       {JSON.stringify(
                         { header: jwtParsed.header, payload: jwtParsed.payload },
                         null,
@@ -1210,20 +1195,20 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
 
         {/* ==================== 4. OPS CALC & PORTS ==================== */}
         {activeTool === "ops" && (
-          <div className="mx-auto max-w-5xl space-y-5">
-            <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+          <div className="mx-auto max-w-5xl space-y-4">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               {/* Cron Helper */}
-              <div className="surface-card rounded-2xl border p-5 space-y-3 text-xs">
-                <div className="flex items-center gap-2 text-sm font-bold">
-                  <Clock className="h-4 w-4 text-sky-400" />
+              <div className="surface-card rounded-lg border p-4 space-y-3 text-xs">
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-primary">
+                  <Clock className="h-4 w-4 text-accent" />
                   Cron 定时表达式速查
                 </div>
                 <input
                   value={cron}
                   onChange={(e) => setCron(e.target.value)}
-                  className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-sm outline-none focus:border-sky-500"
+                  className="hex-input w-full py-1.5 font-mono text-[13px]"
                 />
-                <div className="rounded-xl bg-slate-900/60 px-3 py-2.5 font-mono text-emerald-300">
+                <div className="surface-code rounded-md border px-3 py-2 font-mono text-[var(--status-ok-text)]">
                   {cronDesc}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -1231,7 +1216,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                     <button
                       key={p.expr}
                       onClick={() => setCron(p.expr)}
-                      className="rounded-md border border-slate-700 px-2 py-1 text-[11px] hover:bg-slate-800 cursor-pointer"
+                      className="hex-btn-ghost px-2 py-1 text-[11px]"
                     >
                       {p.label}
                     </button>
@@ -1240,32 +1225,32 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
               </div>
 
               {/* Transfer ETA */}
-              <div className="surface-card rounded-2xl border p-5 space-y-3 text-xs">
-                <div className="flex items-center gap-2 text-sm font-bold">
-                  <Gauge className="h-4 w-4 text-emerald-400" />
+              <div className="surface-card rounded-lg border p-4 space-y-3 text-xs">
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-primary">
+                  <Gauge className="h-4 w-4 text-[var(--status-ok)]" />
                   发布包 / SFTP 传输耗时估算
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="mb-1 block text-muted">包体积 (MB)</label>
+                    <label className="mb-1 block text-[11px] text-muted">包体积 (MB)</label>
                     <input
                       type="number"
                       value={pkgSizeMb}
                       onChange={(e) => setPkgSizeMb(Number(e.target.value) || 0)}
-                      className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono"
+                      className="hex-input w-full py-1.5 font-mono"
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block text-muted">链路带宽 (Mbps)</label>
+                    <label className="mb-1 block text-[11px] text-muted">链路带宽 (Mbps)</label>
                     <input
                       type="number"
                       value={bandwidthMbps}
                       onChange={(e) => setBandwidthMbps(Number(e.target.value) || 1)}
-                      className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono"
+                      className="hex-input w-full py-1.5 font-mono"
                     />
                   </div>
                 </div>
-                <div className="rounded-xl bg-slate-900/60 px-3 py-2.5 font-mono text-sky-300">
+                <div className="surface-code rounded-md border px-3 py-2 font-mono text-accent">
                   预计有效传输耗时：≈{" "}
                   {transferSec < 60
                     ? `${transferSec.toFixed(1)} 秒`
@@ -1276,16 +1261,16 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
             </div>
 
             {/* Common Ports Table */}
-            <div className="surface-card rounded-2xl border p-5 space-y-3">
+            <div className="surface-card rounded-lg border p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-sm font-bold">常见服务端口速查表</div>
+                <div className="text-[13px] font-semibold text-primary">常见服务端口速查表</div>
                 <div className="relative">
                   <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted" />
                   <input
                     value={portQuery}
                     onChange={(e) => setPortQuery(e.target.value)}
                     placeholder="过滤端口号或中间件名称..."
-                    className="w-56 rounded-lg border border-slate-700 bg-slate-900 py-1.5 pl-8 pr-3 text-xs outline-none focus:border-sky-500"
+                    className="hex-input w-56 pl-8"
                   />
                 </div>
               </div>
@@ -1293,18 +1278,16 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                 {filteredPorts.map((p) => (
                   <div
                     key={p.port}
-                    className="flex items-center justify-between rounded-xl border border-slate-800/80 bg-slate-900/40 px-3 py-2 text-xs"
+                    className="surface-elevated flex items-center justify-between rounded-md border px-3 py-2 text-xs"
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="font-mono font-bold text-sky-400">{p.port}</span>
-                        <span className="font-medium">{p.name}</span>
+                        <span className="font-mono font-semibold text-accent">{p.port}</span>
+                        <span className="font-medium text-primary">{p.name}</span>
                       </div>
                       <div className="text-[11px] text-muted truncate">{p.desc}</div>
                     </div>
-                    <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-muted">
-                      {p.category}
-                    </span>
+                    <span className="hex-badge shrink-0">{p.category}</span>
                   </div>
                 ))}
               </div>
@@ -1314,35 +1297,37 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
 
         {/* ==================== 5. TIMESTAMP & UNITS ==================== */}
         {activeTool === "timestamp" && (
-          <div className="mx-auto max-w-4xl space-y-5 text-xs">
-            <div className="surface-card rounded-2xl border p-5 space-y-3">
+          <div className="mx-auto max-w-4xl space-y-4 text-xs">
+            <div className="surface-card rounded-lg border p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-sm font-bold">当前时间（实时）</span>
+                <span className="text-[13px] font-semibold text-primary">当前时间（实时）</span>
                 <span className="font-mono text-muted">{new Date(nowMs).toLocaleString()}</span>
               </div>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/40 px-3.5 py-2.5">
+                <div className="surface-elevated flex items-center justify-between rounded-md border px-3.5 py-2.5">
                   <div>
                     <div className="text-[10px] text-muted">Unix 秒 (10 位)</div>
-                    <div className="font-mono text-base font-bold text-sky-400">
+                    <div className="font-mono text-base font-semibold text-accent">
                       {Math.floor(nowMs / 1000)}
                     </div>
                   </div>
                   <button
                     onClick={() => doCopy(String(Math.floor(nowMs / 1000)), "now-s")}
-                    className="rounded-lg border border-slate-700 px-2.5 py-1 hover:bg-slate-800 cursor-pointer"
+                    className="hex-btn-ghost px-2.5 py-1"
                   >
                     复制
                   </button>
                 </div>
-                <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/40 px-3.5 py-2.5">
+                <div className="surface-elevated flex items-center justify-between rounded-md border px-3.5 py-2.5">
                   <div>
                     <div className="text-[10px] text-muted">Unix 毫秒 (13 位)</div>
-                    <div className="font-mono text-base font-bold text-emerald-400">{nowMs}</div>
+                    <div className="font-mono text-base font-semibold text-[var(--status-ok-text)]">
+                      {nowMs}
+                    </div>
                   </div>
                   <button
                     onClick={() => doCopy(String(nowMs), "now-ms")}
-                    className="rounded-lg border border-slate-700 px-2.5 py-1 hover:bg-slate-800 cursor-pointer"
+                    className="hex-btn-ghost px-2.5 py-1"
                   >
                     复制
                   </button>
@@ -1350,17 +1335,17 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-              <div className="surface-card rounded-2xl border p-5 space-y-3">
-                <div className="text-sm font-bold">时间戳 → 可读日期</div>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="surface-card rounded-lg border p-4 space-y-3">
+                <div className="text-[13px] font-semibold text-primary">时间戳 → 可读日期</div>
                 <input
                   value={tsInput}
                   onChange={(e) => setTsInput(e.target.value)}
                   placeholder="输入 10 位秒或 13 位毫秒时间戳"
-                  className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono"
+                  className="hex-input w-full py-1.5 font-mono"
                 />
                 {parsedTs ? (
-                  <div className="space-y-1 rounded-xl bg-slate-900/50 p-3 font-mono text-[11px]">
+                  <div className="surface-code space-y-1 rounded-md border p-2.5 font-mono text-[11px] text-secondary">
                     <div>本地时间：{parsedTs.local}</div>
                     <div>ISO 8601：{parsedTs.iso}</div>
                   </div>
@@ -1369,16 +1354,16 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                 )}
               </div>
 
-              <div className="surface-card rounded-2xl border p-5 space-y-3">
-                <div className="text-sm font-bold">日期时间 → 时间戳</div>
+              <div className="surface-card rounded-lg border p-4 space-y-3">
+                <div className="text-[13px] font-semibold text-primary">日期时间 → 时间戳</div>
                 <input
                   value={dateInput}
                   onChange={(e) => setDateInput(e.target.value)}
                   placeholder="2026-12-14T15:30:00"
-                  className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono"
+                  className="hex-input w-full py-1.5 font-mono"
                 />
                 {parsedDate ? (
-                  <div className="space-y-1 rounded-xl bg-slate-900/50 p-3 font-mono text-[11px]">
+                  <div className="surface-code space-y-1 rounded-md border p-2.5 font-mono text-[11px] text-secondary">
                     <div>秒：{parsedDate.sec}</div>
                     <div>毫秒：{parsedDate.ms}</div>
                   </div>
@@ -1388,34 +1373,34 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
               </div>
             </div>
 
-            <div className="surface-card rounded-2xl border p-5 space-y-3">
-              <div className="text-sm font-bold">存储字节单位换算</div>
+            <div className="surface-card rounded-lg border p-4 space-y-3">
+              <div className="text-[13px] font-semibold text-primary">存储字节单位换算</div>
               <div className="flex flex-wrap items-center gap-3">
                 <label className="text-muted">字节数 (Bytes)：</label>
                 <input
                   type="number"
                   value={unitBytes}
                   onChange={(e) => setUnitBytes(Number(e.target.value) || 0)}
-                  className="w-52 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono"
+                  className="hex-input w-52 font-mono"
                 />
-                <span className="font-mono text-sky-400">≈ {formatBytes(unitBytes)}</span>
+                <span className="font-mono font-medium text-accent">≈ {formatBytes(unitBytes)}</span>
               </div>
               <div className="grid grid-cols-2 gap-2 font-mono text-[11px] sm:grid-cols-4">
-                <div className="rounded-lg bg-slate-900/50 p-2.5">
+                <div className="surface-elevated rounded-md border p-2.5">
                   <div className="text-muted">KB</div>
-                  <div>{(unitBytes / 1024).toFixed(2)}</div>
+                  <div className="text-primary font-medium">{(unitBytes / 1024).toFixed(2)}</div>
                 </div>
-                <div className="rounded-lg bg-slate-900/50 p-2.5">
+                <div className="surface-elevated rounded-md border p-2.5">
                   <div className="text-muted">MB</div>
-                  <div>{(unitBytes / 1024 ** 2).toFixed(3)}</div>
+                  <div className="text-primary font-medium">{(unitBytes / 1024 ** 2).toFixed(3)}</div>
                 </div>
-                <div className="rounded-lg bg-slate-900/50 p-2.5">
+                <div className="surface-elevated rounded-md border p-2.5">
                   <div className="text-muted">GB</div>
-                  <div>{(unitBytes / 1024 ** 3).toFixed(4)}</div>
+                  <div className="text-primary font-medium">{(unitBytes / 1024 ** 3).toFixed(4)}</div>
                 </div>
-                <div className="rounded-lg bg-slate-900/50 p-2.5">
+                <div className="surface-elevated rounded-md border p-2.5">
                   <div className="text-muted">TB</div>
-                  <div>{(unitBytes / 1024 ** 4).toFixed(6)}</div>
+                  <div className="text-primary font-medium">{(unitBytes / 1024 ** 4).toFixed(6)}</div>
                 </div>
               </div>
             </div>

@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Box,
+  CornerDownLeft,
   Layers,
   Rocket,
   Search,
@@ -32,6 +33,7 @@ export const CommandPalette: React.FC<Props> = ({
   onCheckUpdate,
 }) => {
   const [query, setQuery] = useState("");
+  const [activeIdx, setActiveIdx] = useState(0);
 
   const items = useMemo(() => {
     const base = [
@@ -93,55 +95,92 @@ export const CommandPalette: React.FC<Props> = ({
     );
   }, [query, workspaces, environments, onNavigate, onSelectWorkspace, onSelectEnv, onCheckUpdate]);
 
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [query, open]);
+
   if (!open) return null;
+
+  const runItem = (idx: number) => {
+    const target = items[idx];
+    if (!target) return;
+    target.run();
+    setQuery("");
+    onClose();
+  };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 pt-24 p-4 backdrop-blur-xs"
+      className="hex-backdrop fixed inset-0 z-50 flex items-start justify-center pt-20 p-4"
       onClick={onClose}
     >
       <div
-        className="surface-card w-full max-w-xl overflow-hidden rounded-2xl border border-slate-700/80 shadow-2xl"
+        className="surface-popover w-full max-w-lg overflow-hidden rounded-xl border"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-3">
-          <Search className="h-4 w-4 text-slate-400" />
+        <div className="flex items-center gap-2.5 border-b border-subtle px-3.5 py-2.5">
+          <Search className="h-4 w-4 shrink-0 text-muted" />
           <input
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setActiveIdx((i) => (items.length ? (i + 1) % items.length : 0));
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setActiveIdx((i) => (items.length ? (i - 1 + items.length) % items.length : 0));
+              } else if (e.key === "Enter") {
+                e.preventDefault();
+                runItem(activeIdx);
+              }
+            }}
             placeholder="搜索功能模块、发布空间或环境..."
-            className="flex-1 bg-transparent text-sm outline-none"
+            className="flex-1 bg-transparent text-[13px] text-primary placeholder:text-muted outline-none"
           />
-          <kbd className="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] text-slate-400">
-            ESC
-          </kbd>
+          <kbd className="hex-badge font-mono">ESC</kbd>
         </div>
-        <div className="max-h-80 overflow-auto py-1.5">
+
+        <div className="max-h-80 overflow-auto p-1.5">
           {items.length === 0 ? (
             <div className="py-8 text-center text-xs text-muted">无匹配命令</div>
           ) : (
-            items.map((item) => {
+            items.map((item, idx) => {
               const Icon = item.icon;
+              const selected = idx === activeIdx;
               return (
                 <button
                   key={item.id}
-                  onClick={() => {
-                    item.run();
-                    setQuery("");
-                    onClose();
-                  }}
-                  className="flex w-full items-center justify-between px-4 py-2 text-left text-xs hover:bg-sky-500/15 cursor-pointer"
+                  onMouseEnter={() => setActiveIdx(idx)}
+                  onClick={() => runItem(idx)}
+                  className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors cursor-pointer ${
+                    selected
+                      ? "bg-[var(--bg-active)] text-primary"
+                      : "text-secondary hover-surface"
+                  }`}
                 >
-                  <span className="flex items-center gap-2.5">
-                    <Icon className="h-3.5 w-3.5 text-sky-400" />
-                    <span>{item.label}</span>
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon
+                      className={`h-3.5 w-3.5 shrink-0 ${
+                        selected ? "text-[var(--accent-text)]" : "text-muted"
+                      }`}
+                    />
+                    <span className="truncate">{item.label}</span>
                   </span>
-                  <span className="text-[11px] text-muted">{item.group}</span>
+                  <span className="flex items-center gap-1.5 shrink-0">
+                    <span className="hex-badge">{item.group}</span>
+                    {selected && <CornerDownLeft className="h-3 w-3 text-muted" />}
+                  </span>
                 </button>
               );
             })
           )}
+        </div>
+
+        <div className="surface-sidebar flex items-center justify-between border-t border-subtle px-3.5 py-1.5 text-[10px] text-muted">
+          <span>↑↓ 移动 · ↵ 执行 · ESC 关闭</span>
+          <span className="font-mono">{items.length} 项</span>
         </div>
       </div>
     </div>
