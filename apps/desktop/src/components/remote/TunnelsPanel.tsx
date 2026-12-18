@@ -15,6 +15,7 @@ import type { Server, TunnelInfo } from "../../lib/types";
 interface Props {
   server: Server;
   allServers: Server[];
+  width?: number;
   onClose: () => void;
   onToast: (msg: string, type?: "ok" | "err") => void;
 }
@@ -26,7 +27,13 @@ const TUNNEL_PRESETS = [
   { label: "HTTP", remotePort: 8080, localPort: 18080 },
 ];
 
-export const TunnelsPanel: React.FC<Props> = ({ server, allServers, onClose, onToast }) => {
+export const TunnelsPanel: React.FC<Props> = ({
+  server,
+  allServers,
+  width = 300,
+  onClose,
+  onToast,
+}) => {
   const [tunnels, setTunnels] = useState<TunnelInfo[]>([]);
   const [loading, setLoading] = useState(false);
   const [showAllServers, setShowAllServers] = useState(false);
@@ -110,7 +117,11 @@ export const TunnelsPanel: React.FC<Props> = ({ server, allServers, onClose, onT
   const serverNameMap = new Map(allServers.map((s) => [s.id, s.name]));
 
   return (
-    <aside className="surface-panel flex w-[300px] shrink-0 flex-col border-l border-subtle min-h-0">
+    <aside
+      data-testid="right-utility-drawer"
+      style={{ width }}
+      className="surface-panel flex shrink-0 flex-col min-h-0"
+    >
       {/* Header */}
       <div className="flex items-center justify-between border-b border-subtle px-3 py-2">
         <div className="flex items-center gap-1.5 text-[12px] font-semibold text-primary">
@@ -162,7 +173,7 @@ export const TunnelsPanel: React.FC<Props> = ({ server, allServers, onClose, onT
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="备注名称（如 生产 MySQL）"
-          className="hex-input w-full py-1 text-[11px]"
+          className="hex-input !h-7 w-full !py-1 text-[11px]"
         />
 
         <div className="grid grid-cols-12 gap-1.5 items-end">
@@ -171,7 +182,7 @@ export const TunnelsPanel: React.FC<Props> = ({ server, allServers, onClose, onT
             <input
               value={localHost}
               onChange={(e) => setLocalHost(e.target.value)}
-              className="hex-input w-full py-1 font-mono text-[11px]"
+              className="hex-input !h-7 w-full !py-1 font-mono text-[11px]"
             />
           </div>
           <div className="col-span-5">
@@ -180,7 +191,7 @@ export const TunnelsPanel: React.FC<Props> = ({ server, allServers, onClose, onT
               type="number"
               value={localPort}
               onChange={(e) => setLocalPort(e.target.value)}
-              className="hex-input w-full py-1 font-mono text-[11px]"
+              className="hex-input !h-7 w-full !py-1 font-mono text-[11px]"
             />
           </div>
         </div>
@@ -191,7 +202,7 @@ export const TunnelsPanel: React.FC<Props> = ({ server, allServers, onClose, onT
             <input
               value={remoteHost}
               onChange={(e) => setRemoteHost(e.target.value)}
-              className="hex-input w-full py-1 font-mono text-[11px]"
+              className="hex-input !h-7 w-full !py-1 font-mono text-[11px]"
             />
           </div>
           <div className="col-span-5">
@@ -200,7 +211,7 @@ export const TunnelsPanel: React.FC<Props> = ({ server, allServers, onClose, onT
               type="number"
               value={remotePort}
               onChange={(e) => setRemotePort(e.target.value)}
-              className="hex-input w-full py-1 font-mono text-[11px]"
+              className="hex-input !h-7 w-full !py-1 font-mono text-[11px]"
             />
           </div>
         </div>

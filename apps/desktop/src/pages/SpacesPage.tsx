@@ -881,7 +881,7 @@ export const SpacesPage: React.FC<Props> = ({
 
           <div className="flex items-center gap-2">
             <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted" />
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted" />
               <input
                 value={spaceQuery}
                 onChange={(e) => setSpaceQuery(e.target.value)}
@@ -1109,7 +1109,7 @@ export const SpacesPage: React.FC<Props> = ({
                     value={tplName}
                     onChange={(e) => setTplName(e.target.value)}
                     placeholder="例如：官网前端 / 订单微服务 / 现场交付"
-                    className="hex-input w-full py-1.5"
+                    className="hex-input w-full"
                   />
                 </div>
                 <div>
@@ -1121,7 +1121,7 @@ export const SpacesPage: React.FC<Props> = ({
                       value={tplRepo}
                       onChange={(e) => setTplRepo(e.target.value)}
                       placeholder="/Users/.../my-project"
-                      className="hex-input flex-1 py-1.5 font-mono"
+                      className="hex-input flex-1 font-mono"
                     />
                     <button
                       onClick={async () => {
@@ -1181,7 +1181,7 @@ export const SpacesPage: React.FC<Props> = ({
                     value={wsEdit.name || ""}
                     onChange={(e) => setWsEdit({ ...wsEdit, name: e.target.value })}
                     placeholder="例如：电商后台 / IoT 网关 / 私有化交付"
-                    className="hex-input w-full py-1.5"
+                    className="hex-input w-full"
                   />
                 </div>
                 <div>
@@ -1191,7 +1191,7 @@ export const SpacesPage: React.FC<Props> = ({
                       value={wsEdit.repo_root || ""}
                       onChange={(e) => setWsEdit({ ...wsEdit, repo_root: e.target.value })}
                       placeholder="/path/to/repo"
-                      className="hex-input flex-1 py-1.5 font-mono"
+                      className="hex-input flex-1 font-mono"
                     />
                     <button
                       onClick={async () => {
@@ -1210,7 +1210,7 @@ export const SpacesPage: React.FC<Props> = ({
                     rows={2}
                     value={wsEdit.description || ""}
                     onChange={(e) => setWsEdit({ ...wsEdit, description: e.target.value })}
-                    className="hex-input w-full py-1.5"
+                    className="hex-input w-full"
                   />
                 </div>
               </div>
@@ -1248,7 +1248,7 @@ export const SpacesPage: React.FC<Props> = ({
               <select
                 value={activeWsId}
                 onChange={(e) => onEnterWorkspace(e.target.value)}
-                className="hex-input py-1 font-semibold"
+                className="hex-input font-semibold"
               >
                 {workspaces.map((w) => (
                   <option key={w.id} value={w.id}>
@@ -1324,7 +1324,7 @@ export const SpacesPage: React.FC<Props> = ({
             <select
               value={selectedServerId}
               onChange={(e) => setSelectedServerId(e.target.value)}
-              className="hex-input max-w-[240px] py-1"
+              className="hex-input max-w-[240px]"
             >
               {boundServers.length === 0 && <option value="">（尚未配置主机）</option>}
               {boundServers.map((s) => (
@@ -1758,7 +1758,7 @@ export const SpacesPage: React.FC<Props> = ({
                                     <input
                                       value={step.id}
                                       onChange={(e) => patchStep(idx, { id: e.target.value })}
-                                      className="hex-input w-28 py-0.5 px-1.5 font-mono text-[10px]"
+                                      className="hex-input h-6 w-28 py-0.5 px-1.5 font-mono text-[10px]"
                                     />
                                   </div>
                                 </div>
@@ -2182,7 +2182,7 @@ export const SpacesPage: React.FC<Props> = ({
                                             timeout_sec: Number(e.target.value) || 300,
                                           })
                                         }
-                                        className="hex-input w-full py-1 font-mono"
+                                        className="hex-input w-full font-mono"
                                       />
                                     </div>
                                     <div className="md:col-span-3 flex items-end pb-1">
@@ -2211,7 +2211,7 @@ export const SpacesPage: React.FC<Props> = ({
                                           })
                                         }
                                         placeholder="例如：curl -X POST https://webhook..."
-                                        className="hex-input w-full py-1 font-mono"
+                                        className="hex-input w-full font-mono"
                                       />
                                     </div>
                                   </div>
@@ -2617,7 +2617,7 @@ export const SpacesPage: React.FC<Props> = ({
                 <input
                   value={wsEdit.name || ""}
                   onChange={(e) => setWsEdit({ ...wsEdit, name: e.target.value })}
-                  className="hex-input w-full py-1.5"
+                  className="hex-input w-full"
                 />
               </div>
               <div>
@@ -2626,7 +2626,7 @@ export const SpacesPage: React.FC<Props> = ({
                   <input
                     value={wsEdit.repo_root || ""}
                     onChange={(e) => setWsEdit({ ...wsEdit, repo_root: e.target.value })}
-                    className="hex-input flex-1 py-1.5 font-mono"
+                    className="hex-input flex-1 font-mono"
                   />
                   <button
                     onClick={async () => {
@@ -2645,7 +2645,7 @@ export const SpacesPage: React.FC<Props> = ({
                   rows={2}
                   value={wsEdit.description || ""}
                   onChange={(e) => setWsEdit({ ...wsEdit, description: e.target.value })}
-                  className="hex-input w-full py-1.5"
+                  className="hex-input w-full"
                 />
               </div>
             </div>
@@ -2755,7 +2755,7 @@ export const SpacesPage: React.FC<Props> = ({
                     type="color"
                     value={envEdit.color || "#22c55e"}
                     onChange={(e) => setEnvEdit({ ...envEdit, color: e.target.value })}
-                    className="hex-input h-8 w-full p-0.5 cursor-pointer"
+                    className="hex-input w-full cursor-pointer"
                   />
                 </div>
               </div>

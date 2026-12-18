@@ -24,6 +24,7 @@ export type OpenSessionMode = "split" | "terminal" | "dual-sftp";
 
 interface Props {
   servers: Server[];
+  width?: number;
   activeTabServerId: string | null;
   openCountByServerId: Record<string, number>;
   onCollapse: () => void;
@@ -43,6 +44,7 @@ interface ContextMenuState {
 
 export const SessionTreeSidebar: React.FC<Props> = ({
   servers,
+  width = 248,
   activeTabServerId,
   openCountByServerId,
   onCollapse,
@@ -232,7 +234,11 @@ export const SessionTreeSidebar: React.FC<Props> = ({
   };
 
   return (
-    <aside className="surface-sidebar flex w-[248px] shrink-0 flex-col border-r border-subtle min-h-0 select-none">
+    <aside
+      data-testid="session-tree-sidebar"
+      style={{ width }}
+      className="surface-sidebar flex shrink-0 flex-col min-h-0 select-none"
+    >
       {/* Top Header */}
       <div className="border-b border-subtle px-2.5 py-2 space-y-2">
         <div className="flex items-center justify-between gap-1.5">
@@ -269,7 +275,7 @@ export const SessionTreeSidebar: React.FC<Props> = ({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="搜索主机、IP、分组..."
-            className="hex-input w-full py-1 pl-7 pr-6 text-[11px]"
+            className="hex-input !h-7 w-full !py-1 pl-7 pr-6 text-[11px]"
           />
           {search && (
             <button
@@ -425,105 +431,103 @@ export const SessionTreeSidebar: React.FC<Props> = ({
         <div
           ref={menuRef}
           style={{ left: ctxMenu.x, top: ctxMenu.y }}
-          className="surface-popover fixed z-50 w-44 rounded-lg border py-1 text-[11.5px]"
+          className="hex-context-menu fixed z-[60] !min-w-[186px]"
         >
-          <div className="border-b border-subtle px-2.5 py-1.5">
-            <div className="truncate font-semibold text-primary">{ctxMenu.server.name}</div>
+          <div className="border-b border-subtle px-2 py-1.5 mb-1">
+            <div className="truncate text-[12px] font-semibold text-primary">{ctxMenu.server.name}</div>
             <div className="truncate font-mono text-[10px] text-muted">
               {ctxMenu.server.user}@{ctxMenu.server.host}
             </div>
           </div>
 
-          <div className="py-1">
-            <button
-              type="button"
-              onClick={() => {
-                onOpenSession(ctxMenu.server, "split", false);
-                setCtxMenu(null);
-              }}
-              className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-primary hover:bg-[var(--bg-hover)] cursor-pointer"
-            >
-              <TermIcon className="h-3.5 w-3.5 text-accent" />
-              打开终端
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onOpenSession(ctxMenu.server, "dual-sftp", false);
-                setCtxMenu(null);
-              }}
-              className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-primary hover:bg-[var(--bg-hover)] cursor-pointer"
-            >
-              <FolderSymlink className="h-3.5 w-3.5 text-[var(--status-warn)]" />
-              打开 SFTP
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onOpenSession(ctxMenu.server, "split", true);
-                setCtxMenu(null);
-              }}
-              className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-primary hover:bg-[var(--bg-hover)] cursor-pointer"
-            >
-              <PlusSquare className="h-3.5 w-3.5 text-[var(--status-info-text)]" />
-              新建标签副本
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onOpenSession(ctxMenu.server, "split", false);
+              setCtxMenu(null);
+            }}
+            className="hex-menu-item"
+          >
+            <TermIcon className="h-3.5 w-3.5 text-accent" />
+            <span>打开终端</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onOpenSession(ctxMenu.server, "dual-sftp", false);
+              setCtxMenu(null);
+            }}
+            className="hex-menu-item"
+          >
+            <FolderSymlink className="h-3.5 w-3.5 text-[var(--status-warn)]" />
+            <span>打开 SFTP</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onOpenSession(ctxMenu.server, "split", true);
+              setCtxMenu(null);
+            }}
+            className="hex-menu-item"
+          >
+            <PlusSquare className="h-3.5 w-3.5 text-[var(--status-info-text)]" />
+            <span>新建标签副本</span>
+          </button>
 
-          <div className="border-t border-subtle py-1">
-            <button
-              type="button"
-              onClick={() => {
-                onToggleFavorite(ctxMenu.server);
-                setCtxMenu(null);
-              }}
-              className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-secondary hover:bg-[var(--bg-hover)] hover:text-primary cursor-pointer"
-            >
-              <Star
-                className={`h-3.5 w-3.5 ${
-                  ctxMenu.server.favorite ? "text-[var(--status-warn)] fill-current" : ""
-                }`}
-              />
-              {ctxMenu.server.favorite ? "取消收藏" : "加入收藏夹"}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onEditServer(ctxMenu.server);
-                setCtxMenu(null);
-              }}
-              className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-secondary hover:bg-[var(--bg-hover)] hover:text-primary cursor-pointer"
-            >
-              <Edit3 className="h-3.5 w-3.5" />
-              编辑主机
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onDuplicateConfig(ctxMenu.server);
-                setCtxMenu(null);
-              }}
-              className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-secondary hover:bg-[var(--bg-hover)] hover:text-primary cursor-pointer"
-            >
-              <Copy className="h-3.5 w-3.5" />
-              复制配置
-            </button>
-          </div>
+          <div className="hex-menu-sep" />
 
-          <div className="border-t border-subtle pt-1">
-            <button
-              type="button"
-              onClick={() => {
-                const target = ctxMenu.server;
-                setCtxMenu(null);
-                onDeleteServer(target);
-              }}
-              className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--status-err-text)] hover:bg-[var(--status-err-soft)] cursor-pointer"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              删除主机
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onToggleFavorite(ctxMenu.server);
+              setCtxMenu(null);
+            }}
+            className="hex-menu-item"
+          >
+            <Star
+              className={`h-3.5 w-3.5 ${
+                ctxMenu.server.favorite ? "text-[var(--status-warn)] fill-current" : "text-secondary"
+              }`}
+            />
+            <span>{ctxMenu.server.favorite ? "取消收藏" : "加入收藏夹"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onEditServer(ctxMenu.server);
+              setCtxMenu(null);
+            }}
+            className="hex-menu-item"
+          >
+            <Edit3 className="h-3.5 w-3.5 text-secondary" />
+            <span>编辑主机</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onDuplicateConfig(ctxMenu.server);
+              setCtxMenu(null);
+            }}
+            className="hex-menu-item"
+          >
+            <Copy className="h-3.5 w-3.5 text-secondary" />
+            <span>复制配置</span>
+          </button>
+
+          <div className="hex-menu-sep" />
+
+          <button
+            type="button"
+            onClick={() => {
+              const target = ctxMenu.server;
+              setCtxMenu(null);
+              onDeleteServer(target);
+            }}
+            className="hex-menu-item hex-menu-item-danger"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>删除主机</span>
+          </button>
         </div>
       )}
     </aside>

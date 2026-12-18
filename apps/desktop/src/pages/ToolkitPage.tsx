@@ -830,7 +830,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                     }
                   }}
                   placeholder="粘贴链接、验证码、SSH 命令或任意文本，回车立即同步到所有已连接设备..."
-                  className="hex-input flex-1 py-1.5"
+                  className="hex-input flex-1"
                 />
                 <button onClick={handleSendClip} className="hex-btn-primary px-3.5">
                   <Send className="h-3.5 w-3.5" /> 发送
@@ -1206,7 +1206,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                 <input
                   value={cron}
                   onChange={(e) => setCron(e.target.value)}
-                  className="hex-input w-full py-1.5 font-mono text-[13px]"
+                  className="hex-input w-full font-mono text-[13px]"
                 />
                 <div className="surface-code rounded-md border px-3 py-2 font-mono text-[var(--status-ok-text)]">
                   {cronDesc}
@@ -1237,7 +1237,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                       type="number"
                       value={pkgSizeMb}
                       onChange={(e) => setPkgSizeMb(Number(e.target.value) || 0)}
-                      className="hex-input w-full py-1.5 font-mono"
+                      className="hex-input w-full font-mono"
                     />
                   </div>
                   <div>
@@ -1246,7 +1246,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                       type="number"
                       value={bandwidthMbps}
                       onChange={(e) => setBandwidthMbps(Number(e.target.value) || 1)}
-                      className="hex-input w-full py-1.5 font-mono"
+                      className="hex-input w-full font-mono"
                     />
                   </div>
                 </div>
@@ -1265,7 +1265,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-[13px] font-semibold text-primary">常见服务端口速查表</div>
                 <div className="relative">
-                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted" />
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted" />
                   <input
                     value={portQuery}
                     onChange={(e) => setPortQuery(e.target.value)}
@@ -1342,7 +1342,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                   value={tsInput}
                   onChange={(e) => setTsInput(e.target.value)}
                   placeholder="输入 10 位秒或 13 位毫秒时间戳"
-                  className="hex-input w-full py-1.5 font-mono"
+                  className="hex-input w-full font-mono"
                 />
                 {parsedTs ? (
                   <div className="surface-code space-y-1 rounded-md border p-2.5 font-mono text-[11px] text-secondary">
@@ -1360,7 +1360,7 @@ export const ToolkitPage: React.FC<Props> = ({ onToast }) => {
                   value={dateInput}
                   onChange={(e) => setDateInput(e.target.value)}
                   placeholder="2026-12-14T15:30:00"
-                  className="hex-input w-full py-1.5 font-mono"
+                  className="hex-input w-full font-mono"
                 />
                 {parsedDate ? (
                   <div className="surface-code space-y-1 rounded-md border p-2.5 font-mono text-[11px] text-secondary">

@@ -19,7 +19,13 @@ import type {
   ServerCheckResult,
   ServerMetrics,
   Service,
+  SftpCompressResult,
+  SftpCopyFromPayload,
+  SftpCopyFromResult,
+  SftpDownloadDirResult,
+  SftpExtractResult,
   SftpListResult,
+  SftpUploadDirResult,
   TaskSummary,
   TransferStatus,
   TunnelInfo,
@@ -47,7 +53,7 @@ export async function initEngineConnection(): Promise<EngineConnectionInfo> {
     base_url: fallbackBase,
     ws_url: fallbackBase.replace(/^http/, "ws"),
     token: fallbackToken,
-    app_version: "0.3.0-web",
+    app_version: "0.3.1-web",
     platform: "browser",
     bound_addr: fallbackBase,
     remote_enabled: true,
@@ -654,22 +660,54 @@ export const api = {
       }
     );
   },
-  sftpCopyFrom: (
-    targetServerId: string,
-    source_server_id: string,
-    source_path: string,
-    target_path: string
+  sftpCopyFrom: (targetServerId: string, body: SftpCopyFromPayload) =>
+    req<SftpCopyFromResult>(
+      `/api/v1/servers/${encodeURIComponent(targetServerId)}/sftp/copy-from`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      }
+    ),
+  sftpUploadDir: (serverId: string, local_dir: string, remote_dir: string) =>
+    req<SftpUploadDirResult>(
+      `/api/v1/servers/${encodeURIComponent(serverId)}/sftp/upload-dir`,
+      {
+        method: "POST",
+        body: JSON.stringify({ local_dir, remote_dir }),
+      }
+    ),
+  sftpDownloadDir: (serverId: string, remote_path: string, local_archive_path: string) =>
+    req<SftpDownloadDirResult>(
+      `/api/v1/servers/${encodeURIComponent(serverId)}/sftp/download-dir`,
+      {
+        method: "POST",
+        body: JSON.stringify({ remote_path, local_archive_path }),
+      }
+    ),
+  sftpCompress: (
+    serverId: string,
+    body: {
+      base_dir: string;
+      names: string[];
+      archive_name: string;
+      format?: "tar.gz" | "zip";
+    }
   ) =>
-    req<{
-      ok: boolean;
-      source_server_id: string;
-      source_path: string;
-      target_path: string;
-      bytes: number;
-    }>(`/api/v1/servers/${encodeURIComponent(targetServerId)}/sftp/copy-from`, {
-      method: "POST",
-      body: JSON.stringify({ source_server_id, source_path, target_path }),
-    }),
+    req<SftpCompressResult>(
+      `/api/v1/servers/${encodeURIComponent(serverId)}/sftp/compress`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      }
+    ),
+  sftpExtract: (serverId: string, archive_path: string, target_dir?: string) =>
+    req<SftpExtractResult>(
+      `/api/v1/servers/${encodeURIComponent(serverId)}/sftp/extract`,
+      {
+        method: "POST",
+        body: JSON.stringify(target_dir ? { archive_path, target_dir } : { archive_path }),
+      }
+    ),
 
   // Local Filesystem Browser (for Local <-> Remote Dual-Pane SFTP)
   localFsList: (path?: string) =>

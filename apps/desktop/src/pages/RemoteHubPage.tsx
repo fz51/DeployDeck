@@ -10,27 +10,21 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../lib/api";
-import type { AppSettings, CommandSnippet, Server } from "../lib/types";
+import type { AppSettings, CommandSnippet, Server, SftpClipboard } from "../lib/types";
 import type { ConfirmDialogOptions } from "../components/ConfirmDialog";
 import { AssetsOverview } from "../components/remote/AssetsOverview";
 import { HostSessionPane, type SessionLayout } from "../components/remote/HostSessionPane";
+import { ResizableSplitter } from "../components/remote/ResizableSplitter";
 import { ServerFormModal } from "../components/remote/ServerFormModal";
 import {
   SessionTreeSidebar,
   type OpenSessionMode,
 } from "../components/remote/SessionTreeSidebar";
-import type { RemoteClipboardFile } from "../components/remote/SftpExplorer";
 import type {
   TerminalConnStatus,
   TerminalPaneHandle,
 } from "../components/remote/TerminalPane";
-import {
-  HOST_COLOR_SWATCHES,
-  loadSavedTerminalFontSize,
-  loadSavedTerminalThemeId,
-  saveTerminalFontSize,
-  saveTerminalThemeId,
-} from "../components/remote/terminalThemes";
+import { HOST_COLOR_SWATCHES } from "../components/remote/terminalThemes";
 
 interface Props {
   servers: Server[];
@@ -55,7 +49,17 @@ interface TabContextMenu {
 }
 
 const LS_SIDEBAR_COLLAPSED = "dd_hexhub_sidebar_collapsed";
+const LS_SIDEBAR_WIDTH = "dd_split_sidebar_w";
+const LS_DUAL_TERM_RATIO = "dd_split_dual_term_ratio";
 const LS_RECENT_SERVERS = "dd_hexhub_recent_servers";
+
+const DEFAULT_SIDEBAR_WIDTH = 248;
+const MIN_SIDEBAR_WIDTH = 180;
+const MAX_SIDEBAR_WIDTH = 420;
+
+const DEFAULT_DUAL_TERM_RATIO = 50;
+const MIN_DUAL_TERM_RATIO = 25;
+const MAX_DUAL_TERM_RATIO = 75;
 
 const emptyServerForm = (defaultGroup = ""): Partial<Server> => ({
   id: "",
@@ -89,6 +93,20 @@ function loadRecentServers(): string[] {
   }
 }
 
+function loadClampedNumber(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const num = Number(raw);
+    if (Number.isFinite(num)) {
+      return Math.min(max, Math.max(min, num));
+    }
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
+
 export const RemoteHubPage: React.FC<Props> = ({
   servers,
   settings,
@@ -96,7 +114,7 @@ export const RemoteHubPage: React.FC<Props> = ({
   onConfirm,
   onToast,
 }) => {
-  // Collapsible Left Session Tree Sidebar
+  // Collapsible & Resizable Left Session Tree Sidebar
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem(LS_SIDEBAR_COLLAPSED) === "1";
@@ -104,6 +122,16 @@ export const RemoteHubPage: React.FC<Props> = ({
       return false;
     }
   });
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() =>
+    Math.round(
+      loadClampedNumber(
+        LS_SIDEBAR_WIDTH,
+        DEFAULT_SIDEBAR_WIDTH,
+        MIN_SIDEBAR_WIDTH,
+        MAX_SIDEBAR_WIDTH
+      )
+    )
+  );
 
   // Multi-tab session state (supports concurrent duplicate tabs per host!)
   const [tabs, setTabs] = useState<SessionTab[]>([]);
@@ -112,9 +140,18 @@ export const RemoteHubPage: React.FC<Props> = ({
   const [tabCtxMenu, setTabCtxMenu] = useState<TabContextMenu | null>(null);
   const tabCtxMenuRef = useRef<HTMLDivElement>(null);
 
-  // Dual-Terminal Split View
+  // Dual-Terminal Split View + Resizable Ratio
   const [splitEnabled, setSplitEnabled] = useState(false);
   const [secondaryTabId, setSecondaryTabId] = useState<string | null>(null);
+  const [dualTermRatio, setDualTermRatio] = useState<number>(() =>
+    loadClampedNumber(
+      LS_DUAL_TERM_RATIO,
+      DEFAULT_DUAL_TERM_RATIO,
+      MIN_DUAL_TERM_RATIO,
+      MAX_DUAL_TERM_RATIO
+    )
+  );
+  const splitContainerRef = useRef<HTMLDivElement>(null);
 
   // Command Broadcast Mode
   const [broadcastEnabled, setBroadcastEnabled] = useState(false);
@@ -122,12 +159,10 @@ export const RemoteHubPage: React.FC<Props> = ({
   const [broadcastPopoverOpen, setBroadcastPopoverOpen] = useState(false);
   const broadcastPopRef = useRef<HTMLDivElement>(null);
 
-  // Shared Terminal Theme & Font Size (persisted in localStorage)
-  const [termThemeId, setTermThemeId] = useState<string>(loadSavedTerminalThemeId);
-  const [termFontSize, setTermFontSize] = useState<number>(loadSavedTerminalFontSize);
-
-  // Shared Cross-Server SFTP Clipboard
-  const [sftpClipboard, setSftpClipboard] = useState<RemoteClipboardFile | null>(null);
+  // Shared Cross-Server & Same-Server SFTP Clipboard (multi-item + copy/cut!)
+  const [sftpClipboard, setSftpClipboard] = useState<SftpClipboard | null>(null);
+  // Per-server SFTP refresh counter (incremented when a cut operation removes items on a source server)
+  const [sftpRefreshSeqByServer, setSftpRefreshSeqByServer] = useState<Record<string, number>>({});
 
   // Shared Command Snippets Library
   const [snippets, setSnippets] = useState<CommandSnippet[]>([]);
@@ -141,8 +176,21 @@ export const RemoteHubPage: React.FC<Props> = ({
   const [modalEditMode, setModalEditMode] = useState(false);
   const [modalInitial, setModalInitial] = useState<Partial<Server>>(emptyServerForm());
 
-  // Imperative registry of mounted TerminalPane handles (for Broadcast & Snippets)
+  // Imperative registry of mounted TerminalPane handles (for Broadcast, Snippets & Resize fit)
   const termHandlesRef = useRef<Map<string, TerminalPaneHandle>>(new Map());
+
+  const fitVisibleTerminals = useCallback(() => {
+    requestAnimationFrame(() => {
+      termHandlesRef.current.forEach((handle) => handle.fit());
+    });
+  }, []);
+
+  const notifyServerSftpMutated = useCallback((serverId: string) => {
+    setSftpRefreshSeqByServer((prev) => ({
+      ...prev,
+      [serverId]: (prev[serverId] || 0) + 1,
+    }));
+  }, []);
 
   const reloadSnippets = useCallback(async () => {
     setLoadingSnippets(true);
@@ -167,6 +215,22 @@ export const RemoteHubPage: React.FC<Props> = ({
       // ignore
     }
   }, [sidebarCollapsed]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LS_SIDEBAR_WIDTH, String(Math.round(sidebarWidth)));
+    } catch {
+      // ignore
+    }
+  }, [sidebarWidth]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LS_DUAL_TERM_RATIO, String(Math.round(dualTermRatio * 10) / 10));
+    } catch {
+      // ignore
+    }
+  }, [dualTermRatio]);
 
   // Close popovers on outside click / Escape
   useEffect(() => {
@@ -439,17 +503,6 @@ export const RemoteHubPage: React.FC<Props> = ({
     );
   };
 
-  const handleChangeTheme = (id: string) => {
-    setTermThemeId(id);
-    saveTerminalThemeId(id);
-  };
-
-  const handleChangeFontSize = (size: number) => {
-    const clamped = Math.min(18, Math.max(11, size));
-    setTermFontSize(clamped);
-    saveTerminalFontSize(clamped);
-  };
-
   // Server CRUD actions
   const openAddServerModal = (defaultGroup = "") => {
     setModalInitial(emptyServerForm(defaultGroup));
@@ -539,20 +592,41 @@ export const RemoteHubPage: React.FC<Props> = ({
 
   return (
     <div className="surface-app flex flex-1 min-w-0 min-h-0 overflow-hidden">
-      {/* Collapsible HexHub Left Session Tree Sidebar */}
+      {/* Collapsible & Resizable HexHub Left Session Tree Sidebar */}
       {!sidebarCollapsed && (
-        <SessionTreeSidebar
-          servers={servers}
-          activeTabServerId={activeTabObj?.serverId || null}
-          openCountByServerId={openCountByServerId}
-          onCollapse={() => setSidebarCollapsed(true)}
-          onOpenSession={(srv, mode, forceNew) => openSession(srv, mode, forceNew)}
-          onAddServer={(grp) => openAddServerModal(grp || "")}
-          onEditServer={openEditServerModal}
-          onDuplicateConfig={openDuplicateServerModal}
-          onToggleFavorite={(srv) => void handleToggleFavorite(srv)}
-          onDeleteServer={(srv) => void handleDeleteServer(srv)}
-        />
+        <>
+          <SessionTreeSidebar
+            servers={servers}
+            width={sidebarWidth}
+            activeTabServerId={activeTabObj?.serverId || null}
+            openCountByServerId={openCountByServerId}
+            onCollapse={() => setSidebarCollapsed(true)}
+            onOpenSession={(srv, mode, forceNew) => openSession(srv, mode, forceNew)}
+            onAddServer={(grp) => openAddServerModal(grp || "")}
+            onEditServer={openEditServerModal}
+            onDuplicateConfig={openDuplicateServerModal}
+            onToggleFavorite={(srv) => void handleToggleFavorite(srv)}
+            onDeleteServer={(srv) => void handleDeleteServer(srv)}
+          />
+          <ResizableSplitter
+            orientation="horizontal"
+            data-testid="splitter-sidebar"
+            title="拖动调整主机会话树宽度，双击重置为 248px"
+            onDragStart={() => sidebarWidth}
+            onDragDelta={(deltaPx, startW) => {
+              const next = Math.min(
+                MAX_SIDEBAR_WIDTH,
+                Math.max(MIN_SIDEBAR_WIDTH, Math.round(startW + deltaPx))
+              );
+              setSidebarWidth(next);
+            }}
+            onDragEnd={fitVisibleTerminals}
+            onDoubleClickReset={() => {
+              setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+              fitVisibleTerminals();
+            }}
+          />
+        </>
       )}
 
       {/* Main Workbench Area */}
@@ -605,7 +679,6 @@ export const RemoteHubPage: React.FC<Props> = ({
                   key={tab.tabId}
                   onClick={() => {
                     if (isSecondary) {
-                      // Swap primary and secondary when clicking the right-split tab
                       setSecondaryTabId(activeTabId === "assets" ? null : activeTabId);
                     }
                     setActiveTabId(tab.tabId);
@@ -874,6 +947,7 @@ export const RemoteHubPage: React.FC<Props> = ({
 
         {/* Live Mounted Multi-Tab Host Sessions (stable DOM keys prevent WS reconnects on tab/split switch!) */}
         <div
+          ref={splitContainerRef}
           className={
             activeTabId === "assets"
               ? "hidden"
@@ -890,13 +964,18 @@ export const RemoteHubPage: React.FC<Props> = ({
             return (
               <div
                 key={tab.tabId}
+                style={
+                  splitEnabled && isVisible && isPrimary
+                    ? { width: `${dualTermRatio}%`, flexShrink: 0, flexGrow: 0 }
+                    : undefined
+                }
                 className={
                   !isVisible
                     ? "hidden"
                     : splitEnabled
-                    ? `flex flex-1 flex-col min-h-0 min-w-0 overflow-hidden ${
-                        isPrimary ? "order-1 border-r border-subtle" : "order-2"
-                      }`
+                    ? isPrimary
+                      ? "order-1 flex flex-col min-h-0 min-w-0 overflow-hidden"
+                      : "order-3 flex flex-1 flex-col min-h-0 min-w-0 overflow-hidden"
                     : "flex flex-1 flex-col min-h-0 min-w-0 overflow-hidden"
                 }
               >
@@ -919,7 +998,7 @@ export const RemoteHubPage: React.FC<Props> = ({
                           <select
                             value={tab.tabId}
                             onChange={(e) => setSecondaryTabId(e.target.value)}
-                            className="hex-input py-0 px-1.5 text-[10.5px] h-5"
+                            className="hex-input !h-5 !py-0 !pl-1.5 !pr-6 text-[10.5px]"
                           >
                             {tabs
                               .filter((t) => t.tabId !== activeTabId)
@@ -964,16 +1043,14 @@ export const RemoteHubPage: React.FC<Props> = ({
                   initialLayout={tab.initialLayout}
                   layoutOverride={tab.layoutOverride}
                   settings={settings}
-                  themeId={termThemeId}
-                  fontSize={termFontSize}
-                  onChangeTheme={handleChangeTheme}
-                  onChangeFontSize={handleChangeFontSize}
                   snippets={snippets}
                   loadingSnippets={loadingSnippets}
                   onReloadSnippets={reloadSnippets}
                   clipboard={sftpClipboard}
-                  onCopyToClipboard={setSftpClipboard}
+                  onSetClipboard={setSftpClipboard}
                   onClearClipboard={() => setSftpClipboard(null)}
+                  sftpRefreshSeq={sftpRefreshSeqByServer[tab.serverId] || 0}
+                  onNotifyServerSftpMutated={notifyServerSftpMutated}
                   broadcastEnabled={broadcastEnabled}
                   isBroadcastMember={activeBroadcastTabIds.includes(tab.tabId)}
                   broadcastTargetCount={
@@ -990,9 +1067,34 @@ export const RemoteHubPage: React.FC<Props> = ({
             );
           })}
 
+          {/* Draggable Dual-Terminal Split Seam (order-2 between order-1 primary and order-3 secondary/placeholder) */}
+          {splitEnabled && activeTabId !== "assets" && (
+            <ResizableSplitter
+              orientation="horizontal"
+              className="order-2"
+              data-testid="splitter-dual-terminal"
+              title="拖动调整双终端左右比例，双击重置为 50%"
+              onDragStart={() => dualTermRatio}
+              onDragDelta={(deltaPx, startRatio) => {
+                const totalW = splitContainerRef.current?.getBoundingClientRect().width || 0;
+                if (totalW <= 0) return;
+                const next = Math.min(
+                  MAX_DUAL_TERM_RATIO,
+                  Math.max(MIN_DUAL_TERM_RATIO, startRatio + (deltaPx / totalW) * 100)
+                );
+                setDualTermRatio(next);
+              }}
+              onDragEnd={fitVisibleTerminals}
+              onDoubleClickReset={() => {
+                setDualTermRatio(DEFAULT_DUAL_TERM_RATIO);
+                fitVisibleTerminals();
+              }}
+            />
+          )}
+
           {/* Split View Placeholder Right Slot (when splitEnabled is ON with only 1 open tab) */}
           {splitEnabled && activeTabId !== "assets" && !effectiveSecondaryTabId && (
-            <div className="order-2 surface-panel flex flex-1 flex-col items-center justify-center p-6 text-center space-y-3 min-w-0">
+            <div className="order-3 surface-panel flex flex-1 flex-col items-center justify-center p-6 text-center space-y-3 min-w-0">
               <Columns2 className="h-8 w-8 text-accent opacity-70" />
               <div className="space-y-1">
                 <div className="text-[13px] font-semibold text-primary">选择右侧分屏终端</div>
@@ -1053,7 +1155,7 @@ export const RemoteHubPage: React.FC<Props> = ({
         <div
           ref={tabCtxMenuRef}
           style={{ left: tabCtxMenu.x, top: tabCtxMenu.y }}
-          className="surface-popover fixed z-50 w-44 rounded-lg border py-1 text-[11.5px]"
+          className="hex-context-menu fixed z-[60] !min-w-[176px]"
         >
           <button
             type="button"
@@ -1062,10 +1164,10 @@ export const RemoteHubPage: React.FC<Props> = ({
               if (srv) openSession(srv, "split", true);
               setTabCtxMenu(null);
             }}
-            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-[var(--bg-hover)] cursor-pointer"
+            className="hex-menu-item"
           >
             <CopyPlus className="h-3.5 w-3.5 text-accent" />
-            复制会话标签
+            <span>复制会话标签</span>
           </button>
           <button
             type="button"
@@ -1079,10 +1181,10 @@ export const RemoteHubPage: React.FC<Props> = ({
               }
               setTabCtxMenu(null);
             }}
-            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-[var(--bg-hover)] cursor-pointer"
+            className="hex-menu-item"
           >
             <Columns2 className="h-3.5 w-3.5 text-[var(--status-info-text)]" />
-            设为右侧分屏
+            <span>设为右侧分屏</span>
           </button>
           <button
             type="button"
@@ -1091,21 +1193,25 @@ export const RemoteHubPage: React.FC<Props> = ({
               if (!broadcastEnabled) setBroadcastEnabled(true);
               setTabCtxMenu(null);
             }}
-            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-[var(--bg-hover)] cursor-pointer"
+            className="hex-menu-item"
           >
             <Radio className="h-3.5 w-3.5 text-[var(--status-warn)]" />
-            {activeBroadcastTabIds.includes(tabCtxMenu.tab.tabId) ? "移出命令广播" : "加入命令广播"}
+            <span>
+              {activeBroadcastTabIds.includes(tabCtxMenu.tab.tabId)
+                ? "移出命令广播"
+                : "加入命令广播"}
+            </span>
           </button>
-          <div className="my-1 border-t border-subtle" />
+          <div className="hex-menu-sep" />
           <button
             type="button"
             onClick={() => {
               closeOtherTabs(tabCtxMenu.tab.tabId);
               setTabCtxMenu(null);
             }}
-            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-secondary hover:bg-[var(--bg-hover)] hover:text-primary cursor-pointer"
+            className="hex-menu-item"
           >
-            关闭其他标签
+            <span>关闭其他标签</span>
           </button>
           <button
             type="button"
@@ -1113,9 +1219,9 @@ export const RemoteHubPage: React.FC<Props> = ({
               closeAllTabs();
               setTabCtxMenu(null);
             }}
-            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[var(--status-err-text)] hover:bg-[var(--status-err-soft)] cursor-pointer"
+            className="hex-menu-item hex-menu-item-danger"
           >
-            关闭全部标签
+            <span>关闭全部标签</span>
           </button>
         </div>
       )}

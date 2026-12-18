@@ -292,7 +292,7 @@ export const ServerFormModal: React.FC<Props> = ({
                       const f = await pickFile("选择 SSH 私钥文件");
                       if (f) setForm({ ...form, key_path: f });
                     }}
-                    className="hex-btn-ghost shrink-0"
+                    className="hex-btn-ghost h-[34px] shrink-0"
                   >
                     <FolderOpen className="h-3.5 w-3.5" />
                     浏览

@@ -25,6 +25,7 @@ use deploydeck_core::{
     monitor,
     nativehost::{self, default_version, effective_deploy_root, DeployOptions},
     packages,
+    sftp_ops::{self, SftpCopyFromReq},
     store::expand_home,
     tasks::{LaunchMeta, TaskEvent},
     templates,
@@ -200,17 +201,24 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/servers/{id}/sftp/read", get(sftp_read_text))
         .route("/api/v1/servers/{id}/sftp/write", post(sftp_write_text))
         .route("/api/v1/servers/{id}/sftp/upload", post(sftp_upload_file))
+        .route("/api/v1/servers/{id}/sftp/upload-dir", post(sftp_upload_dir))
         .route(
             "/api/v1/servers/{id}/sftp/upload-raw",
             post(sftp_upload_raw).layer(DefaultBodyLimit::disable()),
         )
         .route("/api/v1/servers/{id}/sftp/download", post(sftp_download_file))
+        .route(
+            "/api/v1/servers/{id}/sftp/download-dir",
+            post(sftp_download_dir),
+        )
         .route("/api/v1/servers/{id}/sftp/mkdir", post(sftp_mkdir))
         .route("/api/v1/servers/{id}/sftp/touch", post(sftp_touch))
         .route("/api/v1/servers/{id}/sftp/chmod", post(sftp_chmod))
         .route("/api/v1/servers/{id}/sftp/remove", post(sftp_remove))
         .route("/api/v1/servers/{id}/sftp/rename", post(sftp_rename))
         .route("/api/v1/servers/{id}/sftp/copy-from", post(sftp_copy_from))
+        .route("/api/v1/servers/{id}/sftp/compress", post(sftp_compress))
+        .route("/api/v1/servers/{id}/sftp/extract", post(sftp_extract))
         // 本机文件系统浏览（HexHub 本地↔远端 双栏 SFTP）
         .route("/api/v1/local/fs/list", get(local_fs_list))
         // HexHub 风格持久化命令片段库
@@ -1796,58 +1804,153 @@ async fn sftp_upload_raw(
     })))
 }
 
-#[derive(Deserialize)]
-struct SftpCopyFromReq {
-    source_server_id: String,
-    source_path: String,
-    target_path: String,
-}
-
 async fn sftp_copy_from(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<SftpCopyFromReq>,
 ) -> ApiResult<Json<Value>> {
-    if body.source_server_id.trim().is_empty()
-        || body.source_path.trim().is_empty()
-        || body.target_path.trim().is_empty()
-    {
-        return Err(CoreError::BadRequest(
-            "source_server_id、source_path 与 target_path 均不能为空".into(),
-        )
-        .into());
-    }
-    let src_runner = state.engine.ssh_runner(&body.source_server_id)?;
+    let plan = body.into_plan(&id)?;
     let dst_runner = state.engine.ssh_runner(&id)?;
-
-    let tmp_path = std::env::temp_dir().join(format!(
-        "deploydeck_xserver_{}.tmp",
-        uuid::Uuid::new_v4().simple()
-    ));
-
-    let download_res = src_runner
-        .sftp_download_file(&body.source_path, &tmp_path)
-        .await;
-    let bytes = match download_res {
-        Ok(n) => n,
-        Err(e) => {
-            let _ = tokio::fs::remove_file(&tmp_path).await;
-            return Err(e.into());
-        }
+    let res = if plan.source_server_id == id {
+        sftp_ops::execute_copy_from(&dst_runner, &dst_runner, &id, &plan).await?
+    } else {
+        let src_runner = state.engine.ssh_runner(&plan.source_server_id)?;
+        sftp_ops::execute_copy_from(&src_runner, &dst_runner, &id, &plan).await?
     };
 
-    let upload_res = dst_runner
-        .upload_file(&tmp_path, &body.target_path, 0o644, None, None)
-        .await;
-    let _ = tokio::fs::remove_file(&tmp_path).await;
-    upload_res?;
+    let mut payload = json!({
+        "ok": true,
+        "copied": res.copied,
+        "bytes": res.bytes,
+        "cut": res.cut,
+        "source_server_id": plan.source_server_id,
+    });
+    if let Some((src, dst)) = plan.legacy_single {
+        payload["source_path"] = json!(src);
+        payload["target_path"] = json!(dst);
+    }
+    if let Some(target_dir) = plan.batch_target_dir {
+        payload["target_dir"] = json!(target_dir);
+    }
+    Ok(Json(payload))
+}
 
+#[derive(Deserialize)]
+struct SftpUploadDirReq {
+    local_dir: String,
+    remote_dir: String,
+}
+
+async fn sftp_upload_dir(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SftpUploadDirReq>,
+) -> ApiResult<Json<Value>> {
+    if body.local_dir.trim().is_empty() || body.remote_dir.trim().is_empty() {
+        return Err(CoreError::BadRequest("local_dir 与 remote_dir 均不能为空".into()).into());
+    }
+    let local_dir = expand_home(&body.local_dir);
+    if !local_dir.exists() {
+        return Err(
+            CoreError::NotFound(format!("本地目录不存在: {}", local_dir.display())).into(),
+        );
+    }
+    if !local_dir.is_dir() {
+        return Err(
+            CoreError::BadRequest(format!("目标路径不是目录: {}", local_dir.display())).into(),
+        );
+    }
+    let runner = state.engine.ssh_runner(&id)?;
+    let res = sftp_ops::execute_upload_dir(&runner, &local_dir, &body.remote_dir).await?;
     Ok(Json(json!({
         "ok": true,
-        "source_server_id": body.source_server_id,
-        "source_path": body.source_path,
-        "target_path": body.target_path,
-        "bytes": bytes
+        "remote_dir": res.remote_dir,
+        "folder_name": res.folder_name,
+        "bytes": res.bytes
+    })))
+}
+
+#[derive(Deserialize)]
+struct SftpDownloadDirReq {
+    remote_path: String,
+    local_archive_path: String,
+}
+
+async fn sftp_download_dir(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SftpDownloadDirReq>,
+) -> ApiResult<Json<Value>> {
+    if body.remote_path.trim().is_empty() || body.local_archive_path.trim().is_empty() {
+        return Err(
+            CoreError::BadRequest("remote_path 与 local_archive_path 均不能为空".into()).into(),
+        );
+    }
+    let _ = sftp_ops::split_remote_parent_and_name(&body.remote_path)?;
+    let local_archive = expand_home(&body.local_archive_path);
+    let runner = state.engine.ssh_runner(&id)?;
+    let res = sftp_ops::execute_download_dir(&runner, &body.remote_path, &local_archive).await?;
+    Ok(Json(json!({
+        "ok": true,
+        "local_path": res.local_path,
+        "bytes": res.bytes
+    })))
+}
+
+#[derive(Deserialize)]
+struct SftpCompressReq {
+    base_dir: String,
+    names: Vec<String>,
+    archive_name: String,
+    #[serde(default)]
+    format: Option<String>,
+}
+
+async fn sftp_compress(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SftpCompressReq>,
+) -> ApiResult<Json<Value>> {
+    let _ = sftp_ops::build_compress_command(
+        &body.base_dir,
+        &body.names,
+        &body.archive_name,
+        body.format.as_deref(),
+    )?;
+    let runner = state.engine.ssh_runner(&id)?;
+    let archive_path = sftp_ops::execute_compress(
+        &runner,
+        &body.base_dir,
+        &body.names,
+        &body.archive_name,
+        body.format.as_deref(),
+    )
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "archive_path": archive_path
+    })))
+}
+
+#[derive(Deserialize)]
+struct SftpExtractReq {
+    archive_path: String,
+    #[serde(default)]
+    target_dir: Option<String>,
+}
+
+async fn sftp_extract(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SftpExtractReq>,
+) -> ApiResult<Json<Value>> {
+    let _ = sftp_ops::build_extract_command(&body.archive_path, body.target_dir.as_deref())?;
+    let runner = state.engine.ssh_runner(&id)?;
+    let target_dir =
+        sftp_ops::execute_extract(&runner, &body.archive_path, body.target_dir.as_deref()).await?;
+    Ok(Json(json!({
+        "ok": true,
+        "target_dir": target_dir
     })))
 }
 
@@ -2201,5 +2304,118 @@ mod tests {
             )
             .await;
         assert!(matches!(missing_srv_err, Err(CoreError::NotFound(_))));
+    }
+
+    #[tokio::test]
+    async fn sftp_routes_validate_requests_and_status_codes() {
+        let dir = tempdir().unwrap();
+        let engine = DeployEngine::open(Some(dir.path().to_path_buf())).unwrap();
+        let state = AppState {
+            engine,
+            transfer: TransferHub::new(),
+            tunnels: TunnelManager::new(),
+            desktop_token: "test-token".into(),
+            mode: "desktop-embedded".into(),
+            app_version: "0.3.1-test".into(),
+        };
+
+        // 1. copy-from: invalid empty items -> 400 Bad Request
+        let bad_copy: SftpCopyFromReq = serde_json::from_value(json!({
+            "source_server_id": "srv-a",
+            "target_dir": "/opt/app",
+            "items": []
+        }))
+        .unwrap();
+        let err = sftp_copy_from(State(state.clone()), Path("srv-b".into()), Json(bad_copy))
+            .await
+            .unwrap_err();
+        assert_eq!(err.into_response().status(), StatusCode::BAD_REQUEST);
+
+        // 2. copy-from: valid legacy payload but missing server -> 404 Not Found
+        let legacy_copy: SftpCopyFromReq = serde_json::from_value(json!({
+            "source_server_id": "srv-a",
+            "source_path": "/tmp/a.txt",
+            "target_path": "/tmp/b.txt"
+        }))
+        .unwrap();
+        let err = sftp_copy_from(
+            State(state.clone()),
+            Path("srv-missing".into()),
+            Json(legacy_copy),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.into_response().status(), StatusCode::NOT_FOUND);
+
+        // 3. upload-dir: missing local dir -> 404 Not Found; file instead of dir -> 400 Bad Request
+        let err = sftp_upload_dir(
+            State(state.clone()),
+            Path("srv-a".into()),
+            Json(SftpUploadDirReq {
+                local_dir: dir.path().join("nope").to_string_lossy().to_string(),
+                remote_dir: "/opt/app".into(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.into_response().status(), StatusCode::NOT_FOUND);
+
+        let dummy_file = dir.path().join("single.txt");
+        fs::write(&dummy_file, b"x").unwrap();
+        let err = sftp_upload_dir(
+            State(state.clone()),
+            Path("srv-a".into()),
+            Json(SftpUploadDirReq {
+                local_dir: dummy_file.to_string_lossy().to_string(),
+                remote_dir: "/opt/app".into(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.into_response().status(), StatusCode::BAD_REQUEST);
+
+        // 4. download-dir: root "/" rejected -> 400 Bad Request
+        let err = sftp_download_dir(
+            State(state.clone()),
+            Path("srv-a".into()),
+            Json(SftpDownloadDirReq {
+                remote_path: "/".into(),
+                local_archive_path: dir.path().join("out.tar.gz").to_string_lossy().to_string(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.into_response().status(), StatusCode::BAD_REQUEST);
+
+        // 5. compress: path traversal rejected -> 400 Bad Request
+        let err = sftp_compress(
+            State(state.clone()),
+            Path("srv-a".into()),
+            Json(SftpCompressReq {
+                base_dir: "/opt/app".into(),
+                names: vec!["../etc".into()],
+                archive_name: "bad.tar.gz".into(),
+                format: Some("tar.gz".into()),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.into_response().status(), StatusCode::BAD_REQUEST);
+
+        // 6. extract: unsupported format rejected -> 400 Bad Request
+        let err = sftp_extract(
+            State(state.clone()),
+            Path("srv-a".into()),
+            Json(SftpExtractReq {
+                archive_path: "/opt/app/file.rar".into(),
+                target_dir: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.into_response().status(), StatusCode::BAD_REQUEST);
+
+        // 7. Router builds cleanly with all new SFTP endpoints registered
+        let _router = build_router(state);
     }
 }

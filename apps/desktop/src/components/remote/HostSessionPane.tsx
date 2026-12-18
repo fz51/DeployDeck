@@ -5,36 +5,76 @@ import {
   ArrowLeftRight,
   ArrowUp,
   BookMarked,
-  Check,
   Columns2,
   Cpu,
   Eraser,
   ExternalLink,
   HardDrive,
-  Minus,
   Network,
-  Palette,
-  Plus,
   Radio,
   RefreshCw,
   Rows2,
   Terminal as TermIcon,
 } from "lucide-react";
 import { api, openExternalTerminal } from "../../lib/api";
-import type { AppSettings, CommandSnippet, Server, ServerMetrics } from "../../lib/types";
+import type {
+  AppSettings,
+  CommandSnippet,
+  Server,
+  ServerMetrics,
+  SftpClipboard,
+} from "../../lib/types";
 import type { ConfirmDialogOptions } from "../ConfirmDialog";
-import { SftpExplorer, type RemoteClipboardFile } from "./SftpExplorer";
+import { ResizableSplitter } from "./ResizableSplitter";
+import { SftpExplorer } from "./SftpExplorer";
 import { SnippetsDrawer } from "./SnippetsDrawer";
 import {
   TerminalPane,
   type TerminalConnStatus,
   type TerminalPaneHandle,
 } from "./TerminalPane";
-import { TERMINAL_THEMES, getTerminalThemeById } from "./terminalThemes";
 import { TunnelsPanel } from "./TunnelsPanel";
 
 export type SessionLayout = "split-h" | "split-v" | "terminal" | "dual-sftp";
 type RightDrawerTab = "none" | "snippets" | "tunnels";
+
+const LS_SFTP_WIDTH = "dd_split_sftp_w";
+const LS_SFTP_HEIGHT = "dd_split_sftp_h";
+const LS_DRAWER_WIDTH = "dd_split_drawer_w";
+
+const DEFAULT_SFTP_WIDTH = 400;
+const MIN_SFTP_WIDTH = 260;
+const MAX_SFTP_WIDTH = 760;
+
+const DEFAULT_SFTP_HEIGHT = 280;
+const MIN_SFTP_HEIGHT = 160;
+const MAX_SFTP_HEIGHT = 560;
+
+const DEFAULT_DRAWER_WIDTH = 300;
+const MIN_DRAWER_WIDTH = 240;
+const MAX_DRAWER_WIDTH = 460;
+
+function loadClampedNumber(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const n = Number(raw);
+    if (Number.isFinite(n)) {
+      return Math.min(max, Math.max(min, Math.round(n)));
+    }
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
+
+function saveNumber(key: string, val: number): void {
+  try {
+    localStorage.setItem(key, String(Math.round(val)));
+  } catch {
+    // ignore
+  }
+}
 
 interface Props {
   tabId: string;
@@ -45,16 +85,14 @@ interface Props {
   initialLayout?: SessionLayout;
   layoutOverride?: { layout: SessionLayout; seq: number };
   settings: AppSettings | null;
-  themeId: string;
-  fontSize: number;
-  onChangeTheme: (id: string) => void;
-  onChangeFontSize: (size: number) => void;
   snippets: CommandSnippet[];
   loadingSnippets: boolean;
   onReloadSnippets: () => Promise<void>;
-  clipboard: RemoteClipboardFile | null;
-  onCopyToClipboard: (item: RemoteClipboardFile) => void;
+  clipboard: SftpClipboard | null;
+  onSetClipboard: (clip: SftpClipboard) => void;
   onClearClipboard: () => void;
+  sftpRefreshSeq: number;
+  onNotifyServerSftpMutated: (serverId: string) => void;
   broadcastEnabled: boolean;
   isBroadcastMember: boolean;
   broadcastTargetCount: number;
@@ -94,16 +132,14 @@ export const HostSessionPane: React.FC<Props> = ({
   initialLayout = "split-h",
   layoutOverride,
   settings,
-  themeId,
-  fontSize,
-  onChangeTheme,
-  onChangeFontSize,
   snippets,
   loadingSnippets,
   onReloadSnippets,
   clipboard,
-  onCopyToClipboard,
+  onSetClipboard,
   onClearClipboard,
+  sftpRefreshSeq,
+  onNotifyServerSftpMutated,
   broadcastEnabled,
   isBroadcastMember,
   broadcastTargetCount,
@@ -115,14 +151,24 @@ export const HostSessionPane: React.FC<Props> = ({
   onToast,
 }) => {
   const termRef = useRef<TerminalPaneHandle | null>(null);
-  const themePopRef = useRef<HTMLDivElement>(null);
+  const sftpWrapRef = useRef<HTMLDivElement>(null);
 
   const [connStatus, setConnStatus] = useState<TerminalConnStatus>("connecting");
   const [reconnectSeq, setReconnectSeq] = useState(0);
   const [layout, setLayout] = useState<SessionLayout>(initialLayout);
   const [showMetrics, setShowMetrics] = useState(true);
   const [rightDrawer, setRightDrawer] = useState<RightDrawerTab>("none");
-  const [themePopoverOpen, setThemePopoverOpen] = useState(false);
+
+  // Draggable splitter sizes (persisted in localStorage)
+  const [sftpWidth, setSftpWidth] = useState<number>(() =>
+    loadClampedNumber(LS_SFTP_WIDTH, DEFAULT_SFTP_WIDTH, MIN_SFTP_WIDTH, MAX_SFTP_WIDTH)
+  );
+  const [sftpHeight, setSftpHeight] = useState<number>(() =>
+    loadClampedNumber(LS_SFTP_HEIGHT, DEFAULT_SFTP_HEIGHT, MIN_SFTP_HEIGHT, MAX_SFTP_HEIGHT)
+  );
+  const [drawerWidth, setDrawerWidth] = useState<number>(() =>
+    loadClampedNumber(LS_DRAWER_WIDTH, DEFAULT_DRAWER_WIDTH, MIN_DRAWER_WIDTH, MAX_DRAWER_WIDTH)
+  );
 
   const [metrics, setMetrics] = useState<ServerMetrics | null>(null);
   const [loadingMetrics, setLoadingMetrics] = useState(false);
@@ -136,17 +182,18 @@ export const HostSessionPane: React.FC<Props> = ({
     [tabId, onRegisterTerminalHandle]
   );
 
-  // Close theme popover on outside click
+  // Persist splitter dimensions
   useEffect(() => {
-    if (!themePopoverOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (themePopRef.current && !themePopRef.current.contains(e.target as Node)) {
-        setThemePopoverOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
-  }, [themePopoverOpen]);
+    saveNumber(LS_SFTP_WIDTH, sftpWidth);
+  }, [sftpWidth]);
+
+  useEffect(() => {
+    saveNumber(LS_SFTP_HEIGHT, sftpHeight);
+  }, [sftpHeight]);
+
+  useEffect(() => {
+    saveNumber(LS_DRAWER_WIDTH, drawerWidth);
+  }, [drawerWidth]);
 
   // Respond to explicit external layout requests (e.g. "打开 SFTP" on an existing tab)
   useEffect(() => {
@@ -215,6 +262,25 @@ export const HostSessionPane: React.FC<Props> = ({
     termRef.current?.focus();
   };
 
+  // Locate directory in active SSH terminal (`cd '<dir>'`)
+  const handleCdToTerminal = useCallback(
+    (dirPath: string) => {
+      const cleanPath = dirPath.trim() || ".";
+      const escaped = `'${cleanPath.replace(/'/g, `'\\''`)}'`;
+      const ok = termRef.current?.sendInput(`cd ${escaped}\n`);
+      if (!ok) {
+        onToast("当前终端未连接，请先点击重连后再定位目录", "err");
+        return;
+      }
+      if (layout === "dual-sftp") {
+        setLayout("split-h");
+      }
+      termRef.current?.focus();
+      onToast(`已定位终端至：${cleanPath}`);
+    },
+    [layout, onToast]
+  );
+
   const handleOpenExternal = async () => {
     try {
       await openExternalTerminal({
@@ -234,14 +300,13 @@ export const HostSessionPane: React.FC<Props> = ({
     setRightDrawer((cur) => (cur === target ? "none" : target));
   };
 
-  const currentTheme = getTerminalThemeById(themeId);
   const effectiveLayout: SessionLayout = layout;
   const terminalVisible = visible && effectiveLayout !== "dual-sftp";
   const showSftp = effectiveLayout !== "terminal";
 
   return (
     <div className="flex flex-1 flex-col min-h-0 min-w-0 overflow-hidden">
-      {/* Compact HexHub Session Toolbar (36px) */}
+      {/* Compact HexHub Session Toolbar (36px) — Theme follows global Dark/Light automatically */}
       <div className="surface-panel flex min-h-[36px] flex-wrap items-center justify-between gap-2 border-b border-subtle px-3 py-1 text-[11.5px]">
         {/* Left: Connection Pill */}
         <div className="flex items-center gap-2 min-w-0">
@@ -265,7 +330,7 @@ export const HostSessionPane: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Right: Layout Switcher + Theme Popover + Utility Toggles */}
+        {/* Right: Layout Switcher + Utility Toggles (no per-terminal theme picker) */}
         <div className="flex flex-wrap items-center gap-1.5">
           {/* 4-Mode Layout Switcher */}
           <div className="inline-flex items-center rounded-md border border-subtle bg-[var(--bg-elevated)] p-0.5 text-[11px]">
@@ -324,85 +389,6 @@ export const HostSessionPane: React.FC<Props> = ({
           </div>
 
           <span className="h-3.5 w-px bg-[var(--border-subtle)]" />
-
-          {/* Terminal Theme & Font Size Popover */}
-          <div ref={themePopRef} className="relative">
-            <button
-              type="button"
-              onClick={() => setThemePopoverOpen((v) => !v)}
-              title={`终端配色：${currentTheme.name} (${fontSize}px)`}
-              className={`hex-btn-ghost px-2 py-1 text-[11px] ${
-                themePopoverOpen ? "!border-[var(--accent-border)] !text-accent" : ""
-              }`}
-            >
-              <Palette className="h-3 w-3" />
-              {!compact && <span className="hidden lg:inline">{currentTheme.name}</span>}
-            </button>
-
-            {themePopoverOpen && (
-              <div className="surface-popover absolute right-0 top-full z-40 mt-1.5 w-60 rounded-lg border p-3 space-y-3 text-xs">
-                <div>
-                  <div className="mb-1.5 text-[11px] font-semibold text-primary">终端配色主题</div>
-                  <div className="space-y-1">
-                    {TERMINAL_THEMES.map((t) => {
-                      const active = t.id === themeId;
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() => onChangeTheme(t.id)}
-                          className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-[11.5px] transition cursor-pointer ${
-                            active
-                              ? "bg-[var(--accent-soft)] text-accent font-medium"
-                              : "text-secondary hover:bg-[var(--bg-hover)] hover:text-primary"
-                          }`}
-                        >
-                          <div className="flex items-center gap-2">
-                            <span
-                              className="flex h-4 w-6 items-center justify-end rounded border border-strong px-0.5"
-                              style={{ backgroundColor: t.swatchBg }}
-                            >
-                              <span
-                                className="h-2 w-1.5 rounded-xs"
-                                style={{ backgroundColor: t.swatchAccent }}
-                              />
-                            </span>
-                            <span>{t.name}</span>
-                          </div>
-                          {active && <Check className="h-3.5 w-3.5 text-accent" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="border-t border-subtle pt-2.5 flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-secondary">字体大小</span>
-                  <div className="inline-flex items-center gap-1 rounded-md border border-subtle bg-[var(--bg-elevated)] p-0.5">
-                    <button
-                      type="button"
-                      disabled={fontSize <= 11}
-                      onClick={() => onChangeFontSize(Math.max(11, fontSize - 1))}
-                      className="hex-btn-icon p-1"
-                    >
-                      <Minus className="h-3 w-3" />
-                    </button>
-                    <span className="w-10 text-center font-mono text-[11px] font-medium text-primary">
-                      {fontSize}px
-                    </span>
-                    <button
-                      type="button"
-                      disabled={fontSize >= 18}
-                      onClick={() => onChangeFontSize(Math.min(18, fontSize + 1))}
-                      className="hex-btn-icon p-1"
-                    >
-                      <Plus className="h-3 w-3" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
 
           {/* Right Drawer & Session Toggles */}
           <button
@@ -592,11 +578,7 @@ export const HostSessionPane: React.FC<Props> = ({
             className={
               effectiveLayout === "dual-sftp"
                 ? "hidden"
-                : effectiveLayout === "terminal"
-                ? "flex flex-1 min-h-0 min-w-0"
-                : effectiveLayout === "split-v"
-                ? "flex flex-1 min-h-0 min-w-0 border-b border-subtle"
-                : "flex flex-1 min-h-0 min-w-0 border-r border-subtle"
+                : "flex flex-1 min-h-0 min-w-0"
             }
           >
             <TerminalPane
@@ -604,8 +586,6 @@ export const HostSessionPane: React.FC<Props> = ({
               server={server}
               visible={terminalVisible}
               reconnectSeq={reconnectSeq}
-              themeId={themeId}
-              fontSize={fontSize}
               broadcastHighlighted={broadcastEnabled && isBroadcastMember}
               onStatusChange={handleStatusChange}
               onUserInput={handleUserInput}
@@ -613,27 +593,86 @@ export const HostSessionPane: React.FC<Props> = ({
             />
           </div>
 
+          {/* Draggable Splitter: Terminal ↔ SFTP (Horizontal in split-h, Vertical in split-v) */}
+          {effectiveLayout === "split-h" && (
+            <ResizableSplitter
+              orientation="horizontal"
+              data-testid="splitter-term-sftp-h"
+              title="拖动调整终端与 SFTP 宽度，双击重置为 400px"
+              onDragStart={() =>
+                sftpWrapRef.current?.getBoundingClientRect().width || sftpWidth
+              }
+              onDragDelta={(deltaPx, startW) => {
+                const next = Math.min(
+                  MAX_SFTP_WIDTH,
+                  Math.max(MIN_SFTP_WIDTH, Math.round(startW - deltaPx))
+                );
+                setSftpWidth(next);
+              }}
+              onDragEnd={() => {
+                requestAnimationFrame(() => termRef.current?.fit());
+              }}
+              onDoubleClickReset={() => {
+                setSftpWidth(DEFAULT_SFTP_WIDTH);
+                requestAnimationFrame(() => termRef.current?.fit());
+              }}
+            />
+          )}
+
+          {effectiveLayout === "split-v" && (
+            <ResizableSplitter
+              orientation="vertical"
+              data-testid="splitter-term-sftp-v"
+              title="拖动调整终端与 SFTP 高度，双击重置为 280px"
+              onDragStart={() =>
+                sftpWrapRef.current?.getBoundingClientRect().height || sftpHeight
+              }
+              onDragDelta={(deltaPx, startH) => {
+                const next = Math.min(
+                  MAX_SFTP_HEIGHT,
+                  Math.max(MIN_SFTP_HEIGHT, Math.round(startH - deltaPx))
+                );
+                setSftpHeight(next);
+              }}
+              onDragEnd={() => {
+                requestAnimationFrame(() => termRef.current?.fit());
+              }}
+              onDoubleClickReset={() => {
+                setSftpHeight(DEFAULT_SFTP_HEIGHT);
+                requestAnimationFrame(() => termRef.current?.fit());
+              }}
+            />
+          )}
+
           {/* SFTP Explorer (Single Remote or Local <-> Remote Dual-Pane) */}
           {showSftp && (
             <div
+              ref={sftpWrapRef}
+              data-testid="sftp-pane-wrapper"
+              style={
+                effectiveLayout === "split-h"
+                  ? { width: sftpWidth, maxWidth: "calc(100% - 140px)" }
+                  : effectiveLayout === "split-v"
+                  ? { height: sftpHeight, maxHeight: "calc(100% - 120px)" }
+                  : undefined
+              }
               className={
                 effectiveLayout === "dual-sftp"
                   ? "flex flex-1 min-h-0 min-w-0"
                   : effectiveLayout === "split-v"
-                  ? "flex h-[44%] min-h-[210px] shrink-0 min-w-0"
-                  : compact
-                  ? "flex w-[240px] shrink-0 min-h-0 min-w-0"
-                  : rightDrawer !== "none"
-                  ? "flex w-[320px] xl:w-[340px] shrink-0 min-h-0 min-w-0"
-                  : "flex w-[400px] xl:w-[460px] shrink-0 min-h-0 min-w-0"
+                  ? "flex shrink-0 min-w-0 min-h-0"
+                  : "flex shrink-0 min-h-0 min-w-0"
               }
             >
               <SftpExplorer
                 server={server}
                 dualPane={effectiveLayout === "dual-sftp"}
                 clipboard={clipboard}
-                onCopyToClipboard={onCopyToClipboard}
+                onSetClipboard={onSetClipboard}
                 onClearClipboard={onClearClipboard}
+                externalRefreshSeq={sftpRefreshSeq}
+                onNotifyServerMutated={onNotifyServerSftpMutated}
+                onCdToTerminal={handleCdToTerminal}
                 onConfirm={onConfirm}
                 onToast={onToast}
               />
@@ -641,10 +680,34 @@ export const HostSessionPane: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Collapsible Right Utility Drawers */}
+        {/* Draggable Splitter + Collapsible Right Utility Drawers */}
+        {rightDrawer !== "none" && (
+          <ResizableSplitter
+            orientation="horizontal"
+            data-testid="splitter-right-drawer"
+            title="拖动调整右侧工具抽屉宽度，双击重置为 300px"
+            onDragStart={() => drawerWidth}
+            onDragDelta={(deltaPx, startW) => {
+              const next = Math.min(
+                MAX_DRAWER_WIDTH,
+                Math.max(MIN_DRAWER_WIDTH, Math.round(startW - deltaPx))
+              );
+              setDrawerWidth(next);
+            }}
+            onDragEnd={() => {
+              requestAnimationFrame(() => termRef.current?.fit());
+            }}
+            onDoubleClickReset={() => {
+              setDrawerWidth(DEFAULT_DRAWER_WIDTH);
+              requestAnimationFrame(() => termRef.current?.fit());
+            }}
+          />
+        )}
+
         {rightDrawer === "snippets" && (
           <SnippetsDrawer
             snippets={snippets}
+            width={drawerWidth}
             loading={loadingSnippets}
             broadcastTargetCount={broadcastTargetCount}
             onReload={onReloadSnippets}
@@ -660,6 +723,7 @@ export const HostSessionPane: React.FC<Props> = ({
           <TunnelsPanel
             server={server}
             allServers={allServers}
+            width={drawerWidth}
             onClose={() => setRightDrawer("none")}
             onToast={onToast}
           />

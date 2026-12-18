@@ -69,6 +69,7 @@ html.dark {
   --selection-bg: rgba(79, 110, 247, 0.28);
   --scrollbar-thumb: rgba(255, 255, 255, 0.13);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.25);
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%238a94a8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 
   accent-color: var(--accent);
 }
@@ -135,6 +136,7 @@ html.light {
   --selection-bg: rgba(59, 102, 245, 0.2);
   --scrollbar-thumb: rgba(15, 23, 42, 0.16);
   --scrollbar-thumb-hover: rgba(15, 23, 42, 0.3);
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%235a6475' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 
   accent-color: var(--accent);
 }
@@ -254,32 +256,76 @@ html.light {
     color: var(--text-primary);
   }
 
-  /* Recessed Crisp Inputs / Selects / Textareas */
-  .hex-input {
+  /* Recessed Crisp Inputs / Selects / Textareas (100% Unified on macOS WKWebView) */
+  .hex-input,
+  select:not([multiple]):not([size]) {
+    appearance: none;
+    -webkit-appearance: none;
+    box-sizing: border-box;
     background-color: var(--bg-input);
     color: var(--text-primary);
     border: 1px solid var(--border-strong);
     border-radius: 6px;
     padding: 0.375rem 0.625rem;
-    font-size: 0.75rem;
+    font-size: 12px;
     line-height: 1.25rem;
+    height: 34px;
     outline: none;
     transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+  }
+  textarea.hex-input {
+    height: auto;
+    line-height: 1.5;
+  }
+  select:not([multiple]):not([size]) {
+    padding-right: 2rem;
+    background-image: var(--select-chevron);
+    background-repeat: no-repeat;
+    background-position: right 0.625rem center;
+    background-size: 14px 14px;
+    cursor: pointer;
+    text-overflow: ellipsis;
+  }
+  select option {
+    background-color: var(--bg-card);
+    color: var(--text-primary);
   }
   .hex-input::placeholder {
     color: var(--text-muted);
     opacity: 0.82;
   }
-  .hex-input:hover:not(:disabled):not(:focus) {
+  .hex-input:hover:not(:disabled):not(:focus),
+  select:not([multiple]):not([size]):hover:not(:disabled):not(:focus) {
     border-color: var(--text-muted);
   }
-  .hex-input:focus {
+  .hex-input:focus,
+  select:not([multiple]):not([size]):focus {
     border-color: var(--accent);
     box-shadow: 0 0 0 2px var(--accent-soft);
   }
-  .hex-input:disabled {
+  .hex-input:disabled,
+  select:not([multiple]):not([size]):disabled {
     opacity: 0.5;
     cursor: not-allowed;
+  }
+  input[type="number"] {
+    -moz-appearance: textfield;
+  }
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  input[type="color"].hex-input {
+    padding: 2px;
+    cursor: pointer;
+  }
+  input[type="color"].hex-input::-webkit-color-swatch-wrapper {
+    padding: 0;
+  }
+  input[type="color"].hex-input::-webkit-color-swatch {
+    border: none;
+    border-radius: 4px;
   }
 
   /* HexHub Primary Indigo-Blue CTA */
@@ -409,6 +455,175 @@ html.light {
     background-color: var(--backdrop-modal);
     backdrop-filter: blur(4px);
   }
+
+  /* Draggable Resizable Splitters (Horizontal: Left|Right, Vertical: Top/Bottom) */
+  .hex-splitter-h {
+    position: relative;
+    width: 5px;
+    flex-shrink: 0;
+    cursor: col-resize;
+    user-select: none;
+    touch-action: none;
+    background-color: transparent;
+    z-index: 10;
+  }
+  .hex-splitter-h::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 50%;
+    width: 1px;
+    transform: translateX(-50%);
+    background-color: var(--border-subtle);
+    transition: width 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+  }
+  .hex-splitter-h:hover::before,
+  .hex-splitter-h[data-dragging="true"]::before {
+    width: 2px;
+    background-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent-soft);
+  }
+
+  .hex-splitter-v {
+    position: relative;
+    height: 5px;
+    flex-shrink: 0;
+    cursor: row-resize;
+    user-select: none;
+    touch-action: none;
+    background-color: transparent;
+    z-index: 10;
+  }
+  .hex-splitter-v::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 50%;
+    height: 1px;
+    transform: translateY(-50%);
+    background-color: var(--border-subtle);
+    transition: height 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+  }
+  .hex-splitter-v:hover::before,
+  .hex-splitter-v[data-dragging="true"]::before {
+    height: 2px;
+    background-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent-soft);
+  }
+
+  /* HexHub Floating Context Menu */
+  .hex-context-menu {
+    background-color: var(--bg-card);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    box-shadow: var(--shadow-popover);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    min-width: 216px;
+    padding: 4px;
+    font-size: 12px;
+    user-select: none;
+    animation: hex-menu-in 95ms ease-out;
+  }
+
+  .hex-menu-item {
+    display: flex;
+    width: 100%;
+    height: 28px;
+    align-items: center;
+    gap: 8px;
+    border-radius: 6px;
+    padding: 0 8px;
+    font-size: 12px;
+    line-height: 1;
+    color: var(--text-primary);
+    background-color: transparent;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 110ms ease, color 110ms ease;
+  }
+  .hex-menu-item:hover:not(:disabled),
+  .hex-menu-item[data-active="true"]:not(:disabled) {
+    background-color: var(--bg-hover);
+  }
+  .hex-menu-item:disabled,
+  .hex-menu-item[aria-disabled="true"] {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .hex-menu-item-danger {
+    color: var(--status-err-text);
+  }
+  .hex-menu-item-danger:hover:not(:disabled),
+  .hex-menu-item-danger[data-active="true"]:not(:disabled) {
+    background-color: var(--status-err-soft);
+    color: var(--status-err-text);
+  }
+
+  .hex-menu-shortcut {
+    margin-left: auto;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", ui-monospace, monospace;
+    font-size: 11px;
+    color: var(--text-muted);
+    letter-spacing: 0.02em;
+  }
+
+  .hex-menu-sep {
+    height: 1px;
+    margin: 4px 6px;
+    background-color: var(--border-subtle);
+  }
+
+  .hex-menu-quickbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 3px 4px 5px 8px;
+    margin-bottom: 2px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .hex-menu-quickbtn {
+    display: inline-flex;
+    height: 26px;
+    width: 26px;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    color: var(--text-secondary);
+    background-color: transparent;
+    cursor: pointer;
+    transition: background-color 110ms ease, color 110ms ease;
+  }
+  .hex-menu-quickbtn:hover:not(:disabled) {
+    background-color: var(--bg-hover);
+    color: var(--text-primary);
+  }
+  .hex-menu-quickbtn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+}
+
+@keyframes hex-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* Keep custom select chevron clear of option text even when Tailwind px-* utilities are applied */
+select:not([multiple]):not([size]):not([class*="pr-"]) {
+  padding-right: 2rem;
 }
 
 /* ============================================================================
@@ -440,12 +655,20 @@ html.light {
  * intentional dark log consoles (.bg-[#070b12]) and xterm terminals untouched.
  * ============================================================================ */
 
-html.light input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not(.bg-transparent),
-html.light select:not(.bg-transparent),
-html.light textarea:not(.bg-transparent) {
+html.light input:not(.hex-input):not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not(.bg-transparent):not(:focus),
+html.light select:not(.hex-input):not(.bg-transparent):not(:focus),
+html.light textarea:not(.hex-input):not(.bg-transparent):not(:focus) {
   background-color: var(--bg-input);
   color: var(--text-primary);
   border-color: var(--border-strong);
+}
+
+html.light input:not(.hex-input):not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not(.bg-transparent):focus,
+html.light select:not(.hex-input):not(.bg-transparent):focus,
+html.light textarea:not(.hex-input):not(.bg-transparent):focus {
+  background-color: var(--bg-input);
+  color: var(--text-primary);
+  border-color: var(--accent);
 }
 
 html.light .bg-slate-950:not(body),

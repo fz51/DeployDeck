@@ -69,7 +69,7 @@ const RAIL_ITEMS: Array<{
 export default function App() {
   const [ready, setReady] = useState(false);
   const [initError, setInitError] = useState<string | null>(null);
-  const [appVersion, setAppVersion] = useState("0.3.0");
+  const [appVersion, setAppVersion] = useState("0.3.1");
 
   const [section, setSection] = useState<MainSection>("spaces");
   const [enteredWorkspace, setEnteredWorkspace] = useState(false);
@@ -124,35 +124,53 @@ export default function App() {
 
   const applyTheme = useCallback((theme: string) => {
     const html = document.documentElement;
+    let dark = true;
     if (theme === "light") {
       html.classList.remove("dark");
       html.classList.add("light");
-      setIsDark(false);
+      dark = false;
     } else if (theme === "system") {
-      const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+      dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
       html.classList.toggle("dark", dark);
       html.classList.toggle("light", !dark);
-      setIsDark(dark);
     } else {
       html.classList.remove("light");
       html.classList.add("dark");
-      setIsDark(true);
+      dark = true;
     }
+    setIsDark(dark);
+    window.dispatchEvent(
+      new CustomEvent("dd-theme-changed", { detail: { theme: dark ? "dark" : "light" } })
+    );
   }, []);
 
-  const toggleQuickTheme = async () => {
-    const nextTheme = isDark ? "light" : "dark";
-    applyTheme(nextTheme);
-    if (settings) {
-      const updated = { ...settings, theme: nextTheme };
-      setSettings(updated);
-      try {
-        await api.updateSettings(updated);
-      } catch {
-        // non-blocking
-      }
-    }
+  const handleThemeChange = useCallback(
+    async (nextTheme: string) => {
+      applyTheme(nextTheme);
+      setSettings((prev) => {
+        if (!prev) return prev;
+        const updated = { ...prev, theme: nextTheme };
+        api.updateSettings(updated).catch(() => {
+          // non-blocking
+        });
+        return updated;
+      });
+    },
+    [applyTheme]
+  );
+
+  const toggleQuickTheme = () => {
+    handleThemeChange(isDark ? "light" : "dark");
   };
+
+  // Follow OS color scheme changes live when global theme is set to "system"
+  useEffect(() => {
+    if (settings?.theme !== "system") return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => applyTheme("system");
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [settings?.theme, applyTheme]);
 
   const loadWorkspaceScoped = useCallback(async (wsId: string) => {
     const [envRes, svcRes, wfRes, taskRes] = await Promise.all([
@@ -528,6 +546,7 @@ export default function App() {
                 setSettings(next);
                 applyTheme(next.theme);
               }}
+              onThemeChange={handleThemeChange}
               onToast={showToast}
             />
           </div>

@@ -17,6 +17,7 @@ import type { ConfirmDialogOptions } from "../ConfirmDialog";
 
 interface Props {
   snippets: CommandSnippet[];
+  width?: number;
   loading: boolean;
   broadcastTargetCount: number;
   onReload: () => Promise<void>;
@@ -38,6 +39,7 @@ const emptySnippet = (): Partial<CommandSnippet> => ({
 
 export const SnippetsDrawer: React.FC<Props> = ({
   snippets,
+  width = 300,
   loading,
   broadcastTargetCount,
   onReload,
@@ -118,7 +120,11 @@ export const SnippetsDrawer: React.FC<Props> = ({
   };
 
   return (
-    <aside className="surface-panel flex w-[300px] shrink-0 flex-col border-l border-subtle min-h-0">
+    <aside
+      data-testid="right-utility-drawer"
+      style={{ width }}
+      className="surface-panel flex shrink-0 flex-col min-h-0"
+    >
       {/* Header */}
       <div className="flex items-center justify-between border-b border-subtle px-3 py-2">
         <div className="flex items-center gap-1.5 text-[12px] font-semibold text-primary">
@@ -169,14 +175,14 @@ export const SnippetsDrawer: React.FC<Props> = ({
               value={editing.name || ""}
               onChange={(e) => setEditing({ ...editing, name: e.target.value })}
               placeholder="名称 *"
-              className="hex-input py-1 text-[11px]"
+              className="hex-input !h-7 !py-1 text-[11px]"
             />
             <input
               list="dd-snippet-groups"
               value={editing.group || ""}
               onChange={(e) => setEditing({ ...editing, group: e.target.value })}
               placeholder="分组（如 Docker）"
-              className="hex-input py-1 text-[11px]"
+              className="hex-input !h-7 !py-1 text-[11px]"
             />
             <datalist id="dd-snippet-groups">
               {groups.map((g) => (
@@ -196,7 +202,7 @@ export const SnippetsDrawer: React.FC<Props> = ({
             value={editing.description || ""}
             onChange={(e) => setEditing({ ...editing, description: e.target.value })}
             placeholder="说明（可选）"
-            className="hex-input w-full py-1 text-[11px]"
+            className="hex-input !h-7 w-full !py-1 text-[11px]"
           />
           <div className="flex items-center justify-between pt-0.5">
             <label className="flex items-center gap-1.5 text-[11px] text-secondary cursor-pointer">
@@ -236,7 +242,7 @@ export const SnippetsDrawer: React.FC<Props> = ({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="搜索命令名称或内容..."
-            className="hex-input w-full py-1 pl-7 pr-2.5 text-[11px]"
+            className="hex-input !h-7 w-full !py-1 pl-7 pr-2.5 text-[11px]"
           />
         </div>
         {groups.length > 0 && (

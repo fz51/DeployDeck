@@ -3,6 +3,7 @@ pub mod models;
 pub mod monitor;
 pub mod nativehost;
 pub mod packages;
+pub mod sftp_ops;
 pub mod ssh;
 pub mod store;
 pub mod tasks;

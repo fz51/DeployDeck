@@ -378,6 +378,63 @@ export interface SftpListResult {
   entries: RemoteFileEntry[];
 }
 
+export interface SftpClipboardItem {
+  path: string;
+  name: string;
+  is_dir: boolean;
+}
+
+export interface SftpClipboard {
+  mode: "copy" | "cut";
+  sourceServerId: string;
+  sourceServerName: string;
+  items: SftpClipboardItem[];
+}
+
+export interface SftpCopyFromPayload {
+  source_server_id: string;
+  target_dir?: string;
+  items?: SftpClipboardItem[];
+  cut?: boolean;
+  // Backward-compatible single-file fields
+  source_path?: string;
+  target_path?: string;
+}
+
+export interface SftpCopyFromResult {
+  ok: boolean;
+  copied: number;
+  bytes: number;
+  cut: boolean;
+  source_server_id?: string;
+  target_dir?: string;
+  source_path?: string;
+  target_path?: string;
+}
+
+export interface SftpUploadDirResult {
+  ok: boolean;
+  remote_dir: string;
+  folder_name: string;
+  bytes: number;
+}
+
+export interface SftpDownloadDirResult {
+  ok: boolean;
+  local_path: string;
+  bytes: number;
+}
+
+export interface SftpCompressResult {
+  ok: boolean;
+  archive_path: string;
+}
+
+export interface SftpExtractResult {
+  ok: boolean;
+  target_dir: string;
+}
+
 export interface LocalFileEntry {
   name: string;
   path: string;

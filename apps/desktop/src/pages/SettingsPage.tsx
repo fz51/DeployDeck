@@ -7,8 +7,10 @@ import {
   Globe,
   HardDrive,
   Loader2,
+  Minus,
   Monitor,
   Moon,
+  Plus,
   RefreshCw,
   RotateCw,
   Save,
@@ -35,6 +37,7 @@ import type { AppSettings, LocalToolchainReport, PairingInfo } from "../lib/type
 interface Props {
   settings: AppSettings | null;
   onSettingsChanged: (next: AppSettings) => void;
+  onThemeChange?: (nextTheme: string) => void;
   onToast: (msg: string, type?: "ok" | "err") => void;
 }
 
@@ -44,8 +47,32 @@ const THEME_OPTIONS = [
   { value: "system", label: "跟随系统", icon: Monitor },
 ] as const;
 
-export const SettingsPage: React.FC<Props> = ({ settings, onSettingsChanged, onToast }) => {
+const TERM_FONT_MIN = 11;
+const TERM_FONT_MAX = 18;
+const TERM_FONT_DEFAULT = 13;
+const TERM_FONT_STORAGE_KEY = "dd_term_font_size";
+
+function readTerminalFontSize(): number {
+  try {
+    const raw = localStorage.getItem(TERM_FONT_STORAGE_KEY);
+    const parsed = raw ? parseInt(raw, 10) : NaN;
+    if (Number.isFinite(parsed) && parsed >= TERM_FONT_MIN && parsed <= TERM_FONT_MAX) {
+      return parsed;
+    }
+  } catch {
+    // ignore storage access errors
+  }
+  return TERM_FONT_DEFAULT;
+}
+
+export const SettingsPage: React.FC<Props> = ({
+  settings,
+  onSettingsChanged,
+  onThemeChange,
+  onToast,
+}) => {
   const [form, setForm] = useState<AppSettings | null>(settings);
+  const [termFontSize, setTermFontSize] = useState<number>(readTerminalFontSize);
   const [saving, setSaving] = useState(false);
   const [pairing, setPairing] = useState<PairingInfo | null>(null);
   const [toolchain, setToolchain] = useState<LocalToolchainReport | null>(null);
@@ -71,8 +98,25 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSettingsChanged, onT
   };
 
   useEffect(() => {
-    setForm(settings);
+    setForm((prev) => {
+      if (!prev) return settings;
+      if (!settings) return null;
+      return prev.theme === settings.theme ? prev : { ...prev, theme: settings.theme };
+    });
   }, [settings]);
+
+  const updateTermFontSize = (next: number) => {
+    const clamped = Math.min(TERM_FONT_MAX, Math.max(TERM_FONT_MIN, Math.round(next)));
+    setTermFontSize(clamped);
+    try {
+      localStorage.setItem(TERM_FONT_STORAGE_KEY, String(clamped));
+    } catch {
+      // ignore storage errors
+    }
+    window.dispatchEvent(
+      new CustomEvent("dd-terminal-prefs-changed", { detail: { fontSize: clamped } })
+    );
+  };
 
   useEffect(() => {
     loadToolchain(false);
@@ -93,6 +137,7 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSettingsChanged, onT
     try {
       const prevRemote = settings?.remote_api;
       const saved = await api.updateSettings(form);
+      setForm(saved);
       onSettingsChanged(saved);
 
       // 若修改了远程/移动端监听开关或端口，热重载内嵌 Axum 监听
@@ -171,6 +216,7 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSettingsChanged, onT
       const parsed = JSON.parse(text);
       await api.importBackup(parsed);
       const refreshed = await api.getSettings();
+      setForm(refreshed);
       onSettingsChanged(refreshed);
       onToast("配置备份导入成功，请刷新页面或切换空间查看");
     } catch (e: any) {
@@ -204,12 +250,12 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSettingsChanged, onT
       </div>
 
       {/* 1. General & Appearance */}
-      <section className="surface-card rounded-lg border p-4 space-y-3.5 text-xs">
+      <section className="surface-card rounded-lg border p-4 space-y-4 text-xs">
         <h3 className="text-[13px] font-semibold text-primary">常规与外观</h3>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div>
-            <label className="mb-1.5 block text-[11px] font-medium text-muted">界面主题</label>
-            <div className="surface-elevated inline-flex w-full rounded-md border p-0.5 gap-0.5">
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-medium text-muted">界面主题</label>
+            <div className="surface-elevated inline-flex h-[34px] w-full items-center rounded-md border p-0.5 gap-0.5">
               {THEME_OPTIONS.map((opt) => {
                 const Icon = opt.icon;
                 const active = form.theme === opt.value;
@@ -217,8 +263,11 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSettingsChanged, onT
                   <button
                     key={opt.value}
                     type="button"
-                    onClick={() => setForm({ ...form, theme: opt.value })}
-                    className={`flex flex-1 items-center justify-center gap-1.5 rounded-[5px] px-2.5 py-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                    onClick={() => {
+                      setForm({ ...form, theme: opt.value });
+                      onThemeChange?.(opt.value);
+                    }}
+                    className={`flex h-full flex-1 items-center justify-center gap-1.5 rounded-[5px] px-2.5 text-[11px] font-medium transition-colors cursor-pointer ${
                       active
                         ? "surface-card text-primary shadow-xs"
                         : "text-muted hover:text-primary"
@@ -230,17 +279,78 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSettingsChanged, onT
                 );
               })}
             </div>
+            <p className="text-[11px] text-muted">
+              全局统一控制界面与所有 SSH 终端配色，切换后即时生效
+            </p>
           </div>
-          <div className="flex items-end pb-1">
-            <label className="flex items-center gap-2 text-secondary cursor-pointer">
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-[11px] font-medium text-muted">全局终端字体大小</label>
+              <div className="flex items-center gap-2">
+                {termFontSize !== TERM_FONT_DEFAULT && (
+                  <button
+                    type="button"
+                    onClick={() => updateTermFontSize(TERM_FONT_DEFAULT)}
+                    className="text-[10px] text-accent hover:underline cursor-pointer"
+                  >
+                    恢复默认
+                  </button>
+                )}
+                <span className="hex-badge hex-badge-accent font-mono">{termFontSize}px</span>
+              </div>
+            </div>
+            <div className="flex h-[34px] items-center gap-2">
+              <button
+                type="button"
+                aria-label="减小终端字体"
+                disabled={termFontSize <= TERM_FONT_MIN}
+                onClick={() => updateTermFontSize(termFontSize - 1)}
+                className="hex-btn-ghost h-[34px] w-[34px] shrink-0 p-0"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
               <input
-                type="checkbox"
-                checked={form.minimize_to_tray}
-                onChange={(e) => setForm({ ...form, minimize_to_tray: e.target.checked })}
+                type="range"
+                aria-label="全局终端字体大小"
+                min={TERM_FONT_MIN}
+                max={TERM_FONT_MAX}
+                step={1}
+                value={termFontSize}
+                onChange={(e) => updateTermFontSize(Number(e.target.value))}
+                className="flex-1 cursor-pointer"
               />
-              关闭主窗口时最小化到系统托盘（不中断后台发布任务）
-            </label>
+              <button
+                type="button"
+                aria-label="增大终端字体"
+                disabled={termFontSize >= TERM_FONT_MAX}
+                onClick={() => updateTermFontSize(termFontSize + 1)}
+                className="hex-btn-ghost h-[34px] w-[34px] shrink-0 p-0"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div
+              className="surface-code truncate rounded-md border px-2.5 py-1.5 font-mono text-secondary"
+              style={{ fontSize: `${termFontSize}px`, lineHeight: 1.4 }}
+            >
+              <span className="text-[var(--status-ok-text)]">deploy@prod-01</span>
+              <span className="text-muted">:</span>
+              <span className="text-accent">~</span>
+              <span className="text-muted">$</span> systemctl status nginx
+            </div>
           </div>
+        </div>
+
+        <div className="border-t border-subtle pt-3">
+          <label className="inline-flex items-center gap-2 text-secondary cursor-pointer">
+            <input
+              type="checkbox"
+              checked={form.minimize_to_tray}
+              onChange={(e) => setForm({ ...form, minimize_to_tray: e.target.checked })}
+            />
+            关闭主窗口时最小化到系统托盘（不中断后台发布任务）
+          </label>
         </div>
       </section>
 
@@ -618,7 +728,7 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSettingsChanged, onT
             <p className="mt-0.5 text-[11px] text-muted">
               当前版本{" "}
               <strong className="font-mono text-accent">
-                v{engineInfo?.app_version || "0.3.0"}
+                v{engineInfo?.app_version || "0.3.1"}
               </strong>{" "}
               · 平台 {engineInfo?.platform || "desktop"} · 更新源 GitHub Releases (fz51/DeployDeck)
             </p>
@@ -647,7 +757,7 @@ export const SettingsPage: React.FC<Props> = ({ settings, onSettingsChanged, onT
             <select
               value={form.update_channel}
               onChange={(e) => setForm({ ...form, update_channel: e.target.value })}
-              className="hex-input py-1"
+              className="hex-input"
             >
               <option value="stable">稳定版 (Stable)</option>
               <option value="beta">预览版 (Beta)</option>

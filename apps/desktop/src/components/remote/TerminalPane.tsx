@@ -1,9 +1,14 @@
-import React, { useEffect, useImperativeHandle, useRef } from "react";
+import React, { useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { buildTerminalWsUrl, copyToClipboard } from "../../lib/api";
 import type { Server } from "../../lib/types";
-import { getTerminalThemeById } from "./terminalThemes";
+import {
+  getGlobalTerminalTheme,
+  isGlobalLightTheme,
+  loadGlobalTerminalFontSize,
+  LS_GLOBAL_TERM_FONT_SIZE,
+} from "./terminalThemes";
 
 export type TerminalConnStatus = "connecting" | "connected" | "closed";
 
@@ -18,8 +23,6 @@ interface Props {
   server: Server;
   visible: boolean;
   reconnectSeq: number;
-  themeId: string;
-  fontSize: number;
   broadcastHighlighted?: boolean;
   onStatusChange?: (status: TerminalConnStatus) => void;
   /** Invoked whenever the user types or pastes directly into this terminal; return true if broadcast handled delivery */
@@ -33,8 +36,6 @@ export const TerminalPane = React.forwardRef<TerminalPaneHandle, Props>(
       server,
       visible,
       reconnectSeq,
-      themeId,
-      fontSize,
       broadcastHighlighted,
       onStatusChange,
       onUserInput,
@@ -47,7 +48,11 @@ export const TerminalPane = React.forwardRef<TerminalPaneHandle, Props>(
     const fitRef = useRef<FitAddon | null>(null);
     const wsRef = useRef<WebSocket | null>(null);
     const disposedRef = useRef<boolean>(false);
-    const [everVisible, setEverVisible] = React.useState<boolean>(visible);
+    const [everVisible, setEverVisible] = useState<boolean>(visible);
+
+    // Strictly follow global Dark/Light theme and global terminal font size
+    const [isLight, setIsLight] = useState<boolean>(isGlobalLightTheme);
+    const [fontSize, setFontSize] = useState<number>(loadGlobalTerminalFontSize);
 
     useEffect(() => {
       if (visible && !everVisible) {
@@ -55,17 +60,60 @@ export const TerminalPane = React.forwardRef<TerminalPaneHandle, Props>(
       }
     }, [visible, everVisible]);
 
-    // Keep latest callbacks/settings in refs so WebSocket never reconnects on theme/broadcast changes
+    // Subscribe to global theme changes (both `dd-theme-changed` custom event and `html.class` MutationObserver)
+    // and global terminal font size changes (`dd-terminal-prefs-changed` + `storage`).
+    useEffect(() => {
+      const syncTheme = () => {
+        const nextLight = isGlobalLightTheme();
+        setIsLight((prev) => (prev === nextLight ? prev : nextLight));
+      };
+      const syncPrefs = () => {
+        const nextSize = loadGlobalTerminalFontSize();
+        setFontSize((prev) => (prev === nextSize ? prev : nextSize));
+      };
+      const onStorage = (ev: StorageEvent) => {
+        if (!ev.key || ev.key === LS_GLOBAL_TERM_FONT_SIZE) {
+          syncPrefs();
+        }
+      };
+
+      syncTheme();
+      syncPrefs();
+
+      window.addEventListener("dd-theme-changed", syncTheme);
+      window.addEventListener("dd-terminal-prefs-changed", syncPrefs);
+      window.addEventListener("storage", onStorage);
+
+      let mo: MutationObserver | null = null;
+      if (typeof MutationObserver !== "undefined" && document.documentElement) {
+        mo = new MutationObserver(() => {
+          syncTheme();
+        });
+        mo.observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ["class"],
+        });
+      }
+
+      return () => {
+        window.removeEventListener("dd-theme-changed", syncTheme);
+        window.removeEventListener("dd-terminal-prefs-changed", syncPrefs);
+        window.removeEventListener("storage", onStorage);
+        mo?.disconnect();
+      };
+    }, []);
+
+    // Keep latest callbacks/settings in refs so WebSocket never reconnects on theme/font/broadcast changes
     const onUserInputRef = useRef(onUserInput);
     const onStatusChangeRef = useRef(onStatusChange);
     const onToastRef = useRef(onToast);
-    const themeIdRef = useRef(themeId);
+    const isLightRef = useRef(isLight);
     const fontSizeRef = useRef(fontSize);
 
     onUserInputRef.current = onUserInput;
     onStatusChangeRef.current = onStatusChange;
     onToastRef.current = onToast;
-    themeIdRef.current = themeId;
+    isLightRef.current = isLight;
     fontSizeRef.current = fontSize;
 
     const sendRaw = (data: string): boolean => {
@@ -128,7 +176,7 @@ export const TerminalPane = React.forwardRef<TerminalPaneHandle, Props>(
       const initRaf = requestAnimationFrame(() => {
         if (disposed) return;
 
-        const preset = getTerminalThemeById(themeIdRef.current);
+        const preset = getGlobalTerminalTheme(isLightRef.current);
         const createdTerm = new XTerm({
           cursorBlink: true,
           cursorStyle: "bar",
@@ -282,13 +330,14 @@ export const TerminalPane = React.forwardRef<TerminalPaneHandle, Props>(
       };
     }, [server.id, reconnectSeq, everVisible]);
 
-    // Live theme & font-size update without dropping WebSocket (deferred while hidden to prevent xterm Viewport 0x0 crash)
+    // Live global theme & font-size update without dropping WebSocket
+    // (deferred while hidden to prevent xterm Viewport 0x0 crash)
     useEffect(() => {
       const term = termRef.current;
       const el = containerRef.current;
       if (disposedRef.current || !visible || !term || !el) return;
       if (el.clientWidth < 10 || el.clientHeight < 10) return;
-      const preset = getTerminalThemeById(themeId);
+      const preset = getGlobalTerminalTheme(isLight);
       try {
         term.options.theme = preset.theme;
         term.options.fontSize = fontSize;
@@ -299,7 +348,7 @@ export const TerminalPane = React.forwardRef<TerminalPaneHandle, Props>(
         doFit();
       });
       return () => cancelAnimationFrame(raf);
-    }, [themeId, fontSize, visible]);
+    }, [isLight, fontSize, visible]);
 
     // Re-fit when visibility changes
     useEffect(() => {
@@ -310,7 +359,7 @@ export const TerminalPane = React.forwardRef<TerminalPaneHandle, Props>(
       return () => clearTimeout(timer);
     }, [visible]);
 
-    const preset = getTerminalThemeById(themeId);
+    const preset = getGlobalTerminalTheme(isLight);
 
     const handleContextMenu = async (e: React.MouseEvent) => {
       e.preventDefault();
@@ -344,6 +393,7 @@ export const TerminalPane = React.forwardRef<TerminalPaneHandle, Props>(
     return (
       <div
         onContextMenu={handleContextMenu}
+        data-terminal-theme={preset.id}
         style={{ backgroundColor: preset.swatchBg }}
         className={`relative flex-1 min-h-0 min-w-0 overflow-hidden transition-shadow ${
           broadcastHighlighted ? "ring-1 ring-inset ring-[var(--status-warn)]" : ""

@@ -17,12 +17,17 @@ use crate::store::{expand_home, Store};
 
 pub type LogCallback = Arc<dyn Fn(&str) + Send + Sync>;
 
-/// 对单参数执行 POSIX 单引号安全转义
-pub fn shell_quote(s: &str) -> String {
+/// 对单参数执行严格 POSIX 单引号安全转义（确保空格、引号、$、`、分号等字符均按字面传递）
+pub fn shell_escape(s: &str) -> String {
     if s.is_empty() {
         return "''".to_string();
     }
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// `shell_escape` 的兼容别名
+pub fn shell_quote(s: &str) -> String {
+    shell_escape(s)
 }
 
 struct ClientHandler;
@@ -289,6 +294,141 @@ impl SshRunner {
             stdout,
             stderr,
         })
+    }
+
+    /// 优先以普通用户执行远端脚本；失败且开启 sudo（且非 root）时自动使用 sudo 回退重试
+    pub async fn run_script_with_sudo_fallback(&self, script: &str) -> CoreResult<ExecOutput> {
+        let out = self.run_script(script, false, None, None).await?;
+        if out.exit_code == 0 {
+            return Ok(out);
+        }
+        if self.server.use_sudo && self.server.user != "root" {
+            return self.run_script(script, true, None, None).await;
+        }
+        Ok(out)
+    }
+
+    /// 在目标主机执行脚本并将原始二进制 stdout 流式落盘到本地文件（避免大归档占用内存或破坏二进制字节）
+    pub async fn run_script_stdout_to_file(
+        &self,
+        script: &str,
+        use_sudo: bool,
+        local_out_path: &Path,
+    ) -> CoreResult<(i32, u64, String)> {
+        if let Some(parent) = local_out_path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let (handle, _jumps) = self.connect().await?;
+        let mut channel = handle
+            .channel_open_session()
+            .await
+            .map_err(|e| CoreError::Ssh(format!("打开 SSH 会话失败: {e}")))?;
+
+        let need_sudo = use_sudo && self.server.use_sudo && self.server.user != "root";
+        let (cmd, payload) = if need_sudo {
+            if let Some(pw) = self.server.password.as_deref().filter(|p| !p.is_empty()) {
+                ("sudo -S -p '' bash -s", format!("{pw}\n{script}\n"))
+            } else {
+                ("sudo -n bash -s", format!("{script}\n"))
+            }
+        } else {
+            ("bash -s", format!("{script}\n"))
+        };
+
+        channel
+            .exec(true, cmd)
+            .await
+            .map_err(|e| CoreError::Ssh(format!("启动远端脚本失败: {e}")))?;
+        channel
+            .data(payload.as_bytes())
+            .await
+            .map_err(|e| CoreError::Ssh(format!("写入远端脚本内容失败: {e}")))?;
+        let _ = channel.eof().await;
+
+        let mut out_file = tokio::fs::File::create(local_out_path).await?;
+        let mut bytes_written: u64 = 0;
+        let mut stderr = String::new();
+        let mut exit_code: i32 = 0;
+
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => {
+                    out_file.write_all(&data).await?;
+                    bytes_written += data.len() as u64;
+                }
+                ChannelMsg::ExtendedData { data, .. } => {
+                    stderr.push_str(&String::from_utf8_lossy(&data));
+                }
+                ChannelMsg::ExitStatus { exit_status } => {
+                    exit_code = exit_status as i32;
+                }
+                _ => {}
+            }
+        }
+        out_file.flush().await?;
+        let _ = handle
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+
+        Ok((exit_code, bytes_written, stderr))
+    }
+
+    /// 优先普通用户执行并将二进制 stdout 写入本地文件；失败且开启 sudo 时自动回退重试
+    pub async fn run_script_stdout_to_file_with_sudo_fallback(
+        &self,
+        script: &str,
+        local_out_path: &Path,
+    ) -> CoreResult<(i32, u64, String)> {
+        let res = self
+            .run_script_stdout_to_file(script, false, local_out_path)
+            .await?;
+        if res.0 == 0 {
+            return Ok(res);
+        }
+        if self.server.use_sudo && self.server.user != "root" {
+            return self
+                .run_script_stdout_to_file(script, true, local_out_path)
+                .await;
+        }
+        Ok(res)
+    }
+
+    /// 通过原生 SFTP 直接将本地文件分块流式上传至远端路径（适用于 /tmp 临时归档中转，单连接低内存）
+    pub async fn sftp_upload_direct_file(
+        &self,
+        local_path: &Path,
+        remote_path: &str,
+    ) -> CoreResult<u64> {
+        let mut src = tokio::fs::File::open(local_path).await.map_err(|e| {
+            CoreError::BadRequest(format!("无法读取本地文件 ({}): {e}", local_path.display()))
+        })?;
+        let (handle, _jumps, sftp) = self.open_sftp().await?;
+        let mut dst = sftp
+            .create(remote_path)
+            .await
+            .map_err(|e| CoreError::Ssh(format!("创建远端 SFTP 文件失败 ({remote_path}): {e}")))?;
+
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut total: u64 = 0;
+        loop {
+            let n = src.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            dst.write_all(&buf[..n])
+                .await
+                .map_err(|e| CoreError::Ssh(format!("SFTP 写入失败 ({remote_path}): {e}")))?;
+            total += n as u64;
+        }
+        dst.flush()
+            .await
+            .map_err(|e| CoreError::Ssh(format!("SFTP flush 失败: {e}")))?;
+        let _ = dst.shutdown().await;
+        let _ = sftp.close().await;
+        let _ = handle
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+        Ok(total)
     }
 
     /// 通过原生 SFTP 上传本地文件到远端指定路径（非 root 自动经 /tmp 中转提权落盘）
@@ -618,16 +758,53 @@ impl SshRunner {
         )))
     }
 
-    /// 通过 SFTP 下载远端文件到本地路径
-    pub async fn sftp_download_file(&self, remote_path: &str, local_path: &Path) -> CoreResult<u64> {
+    /// 通过 SFTP 下载远端文件到本地路径（同时读取文件权限位，权限不足时自动回退 sudo cat）
+    pub async fn sftp_download_file_with_mode(
+        &self,
+        remote_path: &str,
+        local_path: &Path,
+    ) -> CoreResult<(u64, Option<u32>)> {
         if let Some(parent) = local_path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
         let (handle, _jumps, sftp) = self.open_sftp().await?;
-        let mut src = sftp
-            .open(remote_path)
+        let open_res = sftp.open(remote_path).await;
+        let mut src = match open_res {
+            Ok(f) => f,
+            Err(open_err) => {
+                let _ = sftp.close().await;
+                let _ = handle
+                    .disconnect(russh::Disconnect::ByApplication, "", "en")
+                    .await;
+                if self.server.use_sudo && self.server.user != "root" {
+                    let (code, bytes, stderr) = self
+                        .run_script_stdout_to_file(
+                            &format!("cat -- {}", shell_escape(remote_path)),
+                            true,
+                            local_path,
+                        )
+                        .await?;
+                    if code == 0 {
+                        return Ok((bytes, None));
+                    }
+                    let _ = tokio::fs::remove_file(local_path).await;
+                    return Err(CoreError::Ssh(format!(
+                        "读取远端文件失败 ({remote_path}): {}",
+                        stderr.trim()
+                    )));
+                }
+                return Err(CoreError::Ssh(format!(
+                    "打开远端文件失败 ({remote_path}): {open_err}"
+                )));
+            }
+        };
+        let mode = src
+            .metadata()
             .await
-            .map_err(|e| CoreError::Ssh(format!("打开远端文件失败 ({remote_path}): {e}")))?;
+            .ok()
+            .and_then(|m| m.permissions)
+            .map(|p| p & 0o777)
+            .filter(|&p| p != 0);
         let mut dst = tokio::fs::File::create(local_path).await?;
         let mut buf = vec![0u8; 256 * 1024];
         let mut total: u64 = 0;
@@ -647,7 +824,15 @@ impl SshRunner {
         let _ = handle
             .disconnect(russh::Disconnect::ByApplication, "", "en")
             .await;
-        Ok(total)
+        Ok((total, mode))
+    }
+
+    /// 通过 SFTP 下载远端文件到本地路径
+    pub async fn sftp_download_file(&self, remote_path: &str, local_path: &Path) -> CoreResult<u64> {
+        let (bytes, _) = self
+            .sftp_download_file_with_mode(remote_path, local_path)
+            .await?;
+        Ok(bytes)
     }
 
     /// 创建远端目录
